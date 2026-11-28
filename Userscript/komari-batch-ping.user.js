@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         Komari 探针批量添加延迟监测（省级节点可选 · IPv4/IPv6）
 // @namespace    http://tampermonkey.net/
-// @version      1.6
-// @description  在 Komari 后台延迟检测页面添加批量导入面板，可自由选择省级节点与协议，清单按勾选顺序生成，并默认勾选「默认开启」
+// @version      1.7
+// @description  在 Komari 后台延迟检测页面添加批量导入面板，IPv4 任务关联全部服务器，IPv6/双栈任务不关联服务器，均默认开启
 // @author       Assistant
 // @match        *://*/admin*
 // @grant        none
@@ -120,7 +120,7 @@
                 省级节点（31 省 × 3 运营商）。<b>默认不勾选任何节点，请自行选择。</b>IPv6 / 双栈仅省级节点支持。
             </p>
             <div style="border:1px solid #e5e7eb;border-radius:8px;padding:8px 10px;margin-bottom:12px;font-size:12px;color:#4b5563;line-height:1.7;">
-                <b>导入设置：</b>不勾选任何现有服务器（<code>clients: []</code>），并自动勾选「默认开启」——新加入的服务器会自动启用这些监测。
+                <b>导入设置：</b>IPv4 节点自动关联<b>全部现有服务器</b>；IPv6 / 双栈节点<b>不勾选任何服务器</b>；所有任务均勾选「默认开启」，新加入的服务器会自动启用。
             </div>
             <div id="komari-proto-bar" style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:10px;">
                 <span style="font-size:12px;color:#6b7280;">协议：</span>
@@ -257,20 +257,33 @@
         }
 
         submitBtn.disabled = true;
-        logEl.innerHTML = '开始导入 ' + lines.length + ' 条任务（不勾选现有服务器，默认开启：是）...<br>';
+        logEl.innerHTML = '开始导入 ' + lines.length + ' 条任务（IPv4 → 全部服务器；IPv6/双栈 → 不勾选服务器；默认开启：是）...<br>';
 
         try {
+            // IPv4 任务需要关联全部现有服务器；IPv6 / 双栈任务不关联
+            let allClients = [];
+            try {
+                const clientRes = await fetch('/api/admin/client/list');
+                const clientData = await clientRes.json();
+                const list = Array.isArray(clientData) ? clientData : (clientData.data || []);
+                allClients = list.map(c => c && c.uuid).filter(Boolean);
+            } catch (err) {
+                logEl.innerHTML += '<span style="color:#d97706;">获取服务器列表失败，IPv4 任务将无法关联现有服务器。</span><br>';
+            }
+
             let ok = 0, fail = 0;
             for (const line of lines) {
                 const [name, type = 'tcp', target, interval = '60'] = line.split(',').map(s => s.trim());
                 if (!name || !target) continue;
 
+                // 由目标地址判断协议：只有 IPv4 关联全部服务器
+                const isIPv4 = /-v4(?:\.|:)/.test(target);
                 const payload = {
                     name,
                     type: type.toLowerCase(),
                     target,
                     interval: parseInt(interval, 10) || 60,
-                    clients: [],
+                    clients: isIPv4 ? allClients : [],
                     default_on: true
                 };
 
@@ -282,7 +295,7 @@
 
                 if (res.ok) {
                     ok++;
-                    logEl.innerHTML += '✅ 成功：' + name + ' (' + target + ')<br>';
+                    logEl.innerHTML += '✅ 成功：' + name + ' (' + target + ') · 服务器 ' + payload.clients.length + ' 台<br>';
                 } else {
                     fail++;
                     const errText = await res.text();
