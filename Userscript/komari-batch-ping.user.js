@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         Komari 探针批量添加延迟监测（省级节点可选 · IPv4/IPv6）
 // @namespace    http://tampermonkey.net/
-// @version      1.4
-// @description  在 Komari 后台延迟检测页面添加批量导入面板，可自由勾选 Zstatic CDN 省级节点及 IPv4/IPv6/双栈，节点名无空格且双栈不加后缀
+// @version      1.5
+// @description  在 Komari 后台延迟检测页面添加批量导入面板，可自由选择省级节点、协议与目标服务器，并默认勾选「默认开启」
 // @author       Assistant
 // @match        *://*/admin*
 // @grant        none
@@ -108,7 +108,10 @@
                 节点来源：<a href="https://www.zstaticcdn.com/" target="_blank" rel="noopener" style="color:#2563eb;">Zstatic CDN</a>
                 省级节点（31 省 × 3 运营商）。<b>默认不勾选任何节点，请自行选择。</b>IPv6 / 双栈仅省级节点支持。
             </p>
-            <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:10px;">
+            <div style="border:1px solid #e5e7eb;border-radius:8px;padding:8px 10px;margin-bottom:12px;font-size:12px;color:#4b5563;line-height:1.7;">
+                <b>导入设置：</b>不勾选任何现有服务器（<code>clients: []</code>），并自动勾选「默认开启」——新加入的服务器会自动启用这些监测。
+            </div>
+            <div id="komari-proto-bar" style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:10px;">
                 <span style="font-size:12px;color:#6b7280;">协议：</span>
                 ${PROTOCOLS.map(p => '<label class="komari-proto"><input type="checkbox" data-proto="' + p.key + '"' + (protocols.has(p.key) ? ' checked' : '') + '> ' + p.label + '</label>').join('')}
                 <span style="width:12px;"></span>
@@ -142,7 +145,7 @@
         const search = document.getElementById('komari-search');
         const interval = document.getElementById('komari-interval');
         const textarea = document.getElementById('komari-ping-textarea');
-        const protoBar = box.querySelector('.komari-proto').parentNode;
+        const protoBar = document.getElementById('komari-proto-bar');
 
         function renderGrid() {
             const kw = search.value.trim();
@@ -243,22 +246,9 @@
         }
 
         submitBtn.disabled = true;
-        logEl.innerHTML = '正在获取服务器列表...<br>';
+        logEl.innerHTML = '开始导入 ' + lines.length + ' 条任务（不勾选现有服务器，默认开启：是）...<br>';
 
         try {
-            const clientRes = await fetch('/api/admin/client/list');
-            const clientData = await clientRes.json();
-            const list = Array.isArray(clientData) ? clientData : (clientData.data || []);
-            const clients = list.map(c => c.uuid).filter(Boolean);
-
-            if (!clients.length) {
-                logEl.innerHTML += '<span style="color:#dc2626;">未获取到任何服务器，请确认已登录后台且至少有一台在线/已添加节点。</span><br>';
-                submitBtn.disabled = false;
-                return;
-            }
-
-            logEl.innerHTML += '已获取 ' + clients.length + ' 台服务器，开始导入 ' + lines.length + ' 条任务...<br>';
-
             let ok = 0, fail = 0;
             for (const line of lines) {
                 const [name, type = 'tcp', target, interval = '60'] = line.split(',').map(s => s.trim());
@@ -269,7 +259,8 @@
                     type: type.toLowerCase(),
                     target,
                     interval: parseInt(interval, 10) || 60,
-                    clients
+                    clients: [],
+                    default_on: true
                 };
 
                 const res = await fetch('/api/admin/ping/add', {
