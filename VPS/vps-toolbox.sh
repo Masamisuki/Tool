@@ -16,7 +16,7 @@
 # ==============================================================================
 set -uo pipefail
 
-VERSION="3.33"
+VERSION="3.34"
 
 # 安装后的命令名
 CMD_NAME="qc"
@@ -976,7 +976,8 @@ _ipv6_disable_permanent() {
 
 
 # 把之前永久禁用时注释掉的 inet6 static 段拷回。
-# 询问后自动拷回；备份保留不删，方便回滚。必须在「地址/重启网络」提示之前调用，
+# 询问后自动拷回，成功后删掉备份（此时 $f 已还原成原始内容，备份冗余）；
+# 跳过或拷回失败则保留备份，不丢档。必须在「地址/重启网络」提示之前调用，
 # 否则 static 地址在重启网络时仍是注释状态，加不回来。
 _ipv6_restore_static_baks() {
   local f files=""
@@ -989,16 +990,21 @@ _ipv6_restore_static_baks() {
   info "检测到之前注释掉的 inet6 static 配置备份："
   for f in $files; do dim "  $f.bak-ipv6  ->  $f"; done
   if ! confirm "要现在把这些 static 段拷回吗？"; then
-    dim "  已跳过 —— 地址没回来时手动执行："
+    dim "  已跳过 —— 备份保留，地址没回来时手动执行："
     for f in $files; do dim "    cp -p $f.bak-ipv6 $f"; done
     return 0
   fi
   for f in $files; do
     if cp -p "$f.bak-ipv6" "$f" 2>/dev/null; then
-      ok "已拷回：$f（备份保留 $f.bak-ipv6，可随时回滚）"
+      # 拷回成功：配置已还原，删掉冗余备份，做到零残留（删不掉也不影响配置）
+      if rm -f "$f.bak-ipv6" 2>/dev/null; then
+        ok "已拷回：$f（备份已清理）"
+      else
+        ok "已拷回：$f（备份删除失败，可手动 rm $f.bak-ipv6）"
+      fi
       IPV6_STATIC_RESTORED=1
     else
-      warn "拷回失败：$f —— 手动执行：cp -p $f.bak-ipv6 $f"
+      warn "拷回失败：$f —— 备份已保留，手动执行：cp -p $f.bak-ipv6 $f"
     fi
   done
   return 0
@@ -1066,9 +1072,12 @@ _ipv6_restore() {
   fi
   # 恢复确认成功后再删备份（以前先删再查，失败就丢了备份）
   rm -f "$bak"
+  # 这个目录只放上面那个备份；恢复成功后空了就删掉，做到零残留。
+  # rmdir 只删空目录，若里面还有别的东西则不动，不会误删。
+  rmdir /var/lib/vps-toolbox 2>/dev/null || true
   ok "IPv6 已恢复启用"
   # 之前注释过 static 段的话，只恢复 sysctl 地址回不来：
-  # 先拷回配置（保留备份），再做地址/重启网络提示，顺序不能反。
+  # 先拷回配置（拷回成功会删备份），再做地址/重启网络提示，顺序不能反。
   IPV6_STATIC_RESTORED=0
   _ipv6_restore_static_baks
   _ipv6_restore_hint
