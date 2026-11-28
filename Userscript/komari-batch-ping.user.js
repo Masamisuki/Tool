@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         Komari 探针批量添加延迟监测（省级节点可选 · IPv4/IPv6）
 // @namespace    http://tampermonkey.net/
-// @version      1.5
-// @description  在 Komari 后台延迟检测页面添加批量导入面板，可自由选择省级节点、协议与目标服务器，并默认勾选「默认开启」
+// @version      1.6
+// @description  在 Komari 后台延迟检测页面添加批量导入面板，可自由选择省级节点与协议，清单按勾选顺序生成，并默认勾选「默认开启」
 // @author       Assistant
 // @match        *://*/admin*
 // @grant        none
@@ -30,8 +30,19 @@
     ];
 
     const nodeKey = (province, carrier) => province + '|' + carrier;
-    const selected = new Set();                       // 勾选的 省|运营商
-    const protocols = new Set(['ipv4']);              // 默认 IPv4，可多选
+    const selected = new Set();                       // 勾选的 省|运营商（保留勾选先后顺序）
+    const protocols = new Set(['ipv4']);              // 默认 IPv4，可多选（保留勾选先后顺序）
+
+    // 由 key 反查节点信息，便于按勾选顺序生成清单
+    const NODE_MAP = new Map();
+    PROVINCE_NODES.forEach(n => CARRIERS.forEach(c => {
+        if (n.carriers[c.key]) {
+            NODE_MAP.set(nodeKey(n.province, c.key), {
+                province: n.province, label: c.label, ep: n.carriers[c.key]
+            });
+        }
+    }));
+    const PROTO_MAP = new Map(PROTOCOLS.map(p => [p.key, p]));
 
     function injectUI() {
         if (document.getElementById('komari-batch-ping-btn')) return;
@@ -169,20 +180,20 @@
         function renderText() {
             const sec = Math.max(1, parseInt(interval.value, 10) || 60);
             const lines = [];
-            PROVINCE_NODES.forEach(n => {
-                CARRIERS.forEach(c => {
-                    const ep = n.carriers[c.key];
-                    if (!ep || !selected.has(nodeKey(n.province, c.key))) return;
-                    PROTOCOLS.forEach(p => {
-                        if (!protocols.has(p.key)) return;
-                        const target = ep.replace('v4', p.suffix);
-                        lines.push(n.province + c.label + p.name + ',tcp,' + target + ',' + sec);
-                    });
+            // Set 保留插入顺序：按用户勾选的先后生成，而不是表格固定顺序
+            selected.forEach(key => {
+                const node = NODE_MAP.get(key);
+                if (!node) return;
+                protocols.forEach(pk => {
+                    const p = PROTO_MAP.get(pk);
+                    if (!p) return;
+                    const target = node.ep.replace('v4', p.suffix);
+                    lines.push(node.province + node.label + p.name + ',tcp,' + target + ',' + sec);
                 });
             });
             textarea.value = lines.join('\n');
             document.getElementById('komari-count').textContent =
-                '已勾选 ' + selected.size + ' 个节点 × ' + protocols.size + ' 种协议 = ' + lines.length + ' 条任务';
+                '已勾选 ' + selected.size + ' 个节点 × ' + protocols.size + ' 种协议 = ' + lines.length + ' 条任务（按勾选顺序生成）';
         }
 
         grid.addEventListener('change', e => {
