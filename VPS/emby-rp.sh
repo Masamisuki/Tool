@@ -15,7 +15,7 @@
 set -uo pipefail
 
 CMD_NAME="emby-rp"
-VERSION="1.1.7"
+VERSION="1.1.8"
 
 CONF_DIR="/etc/emby-rp"
 SITES_DIR="$CONF_DIR/sites"
@@ -1418,7 +1418,7 @@ cmd_check() {
 }
 
 # =============================================================================
-#  logs / render / remove
+#  logs / remove
 # =============================================================================
 cmd_logs() {
 	local name="" follow=0 a
@@ -1437,13 +1437,6 @@ cmd_logs() {
 	[[ -f "$f" ]] || die "日志尚未生成：$f"
 	info "日志：$f"
 	if [[ $follow -eq 1 ]]; then tail -n 40 -F "$f"; else tail -n "${EMBY_RP_TAIL:-80}" "$f"; fi
-}
-
-cmd_render() {
-	local name="${1:-}"
-	[[ -n "$name" ]] || name="$(pick_site)"
-	load_site "$name" || die "站点不存在：$name"
-	render_site
 }
 
 # 拆除一个站点的落地物（不动证书、不重载引擎），供 remove 与 add --force 复用。
@@ -1802,12 +1795,11 @@ ${CMD_NAME} ${VERSION} — Emby / Jellyfin 反向代理管理器
   status     查看站点详情        $ ${CMD_NAME} status [name]
   check      连通性 / 证书自检    $ ${CMD_NAME} check [name]
   logs       看日志（-f 跟踪）    $ ${CMD_NAME} logs [name] [-f]
-  render     只打印渲染结果，不写文件
   remove     删除站点            $ ${CMD_NAME} remove <name>
   uninstall  彻底卸载（含残留自检）  $ ${CMD_NAME} uninstall [--all] [-y]
                                  --all 连证书、引擎包、引擎数据目录一起清（最干净）
   menu       交互菜单（直接执行 ${CMD_NAME} / ${ALIAS_NAME} 无参数也是这个）
-             菜单里的 8) 是彻底卸载，等同 uninstall --all
+             菜单里的 7) 是彻底卸载，等同 uninstall --all
 
 add 选项：
   -d, --domain <域名>            主域名（必填）
@@ -1879,9 +1871,8 @@ menu() {
 		printf '  3) 查看站点详情\n'
 		printf '  4) 连通性自检\n'
 		printf '  5) 查看日志\n'
-		printf '  6) 只渲染配置（不写入）\n'
-		printf '  7) 删除站点\n'
-		printf '  8) 彻底卸载（证书/引擎包/数据目录全清）\n'
+		printf '  6) 删除站点\n'
+		printf '  7) 彻底卸载（证书/引擎包/数据目录全清）\n'
 		printf '  0) 退出\n'
 		hr
 		local c; c="$(ask "选择")"
@@ -1891,9 +1882,8 @@ menu() {
 			3) cmd_status ;;
 			4) cmd_check ;;
 			5) cmd_logs ;;
-			6) cmd_render ;;
-			7) cmd_remove ;;
-			8) cmd_uninstall --all; return 0 ;;
+			6) cmd_remove ;;
+			7) cmd_uninstall --all; return 0 ;;
 			0|q|Q) return 0 ;;
 			'') return 0 ;;
 			*) warn "无效选项：$c" ;;
@@ -1919,7 +1909,6 @@ main() {
 		status|info)      cmd_status "$@" ;;
 		check|test)       cmd_check "$@" ;;
 		logs|log)         cmd_logs "$@" ;;
-		render|dry-run)   cmd_render "$@" ;;
 		remove|rm|del)    cmd_remove "$@" ;;
 		uninstall|purge)  cmd_uninstall "$@" ;;
 		menu)             menu ;;
