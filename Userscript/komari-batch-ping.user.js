@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         Komari 探针批量添加延迟监测（省级节点可选 · IPv4/IPv6）
 // @namespace    http://tampermonkey.net/
-// @version      1.3
-// @description  在 Komari 后台延迟检测页面添加批量导入面板，可自由勾选 Zstatic CDN 省级节点及 IPv4/IPv6/双栈，节点名自动带协议后缀
+// @version      1.4
+// @description  在 Komari 后台延迟检测页面添加批量导入面板，可自由勾选 Zstatic CDN 省级节点及 IPv4/IPv6/双栈，节点名无空格且双栈不加后缀
 // @author       Assistant
 // @match        *://*/admin*
 // @grant        none
@@ -24,9 +24,9 @@
 
     // 协议后缀与显示名（与 Zstatic CDN 页面一致）
     const PROTOCOLS = [
-        { key: 'ipv4', suffix: 'v4',        label: 'IPv4', name: ' IPv4' },
-        { key: 'ipv6', suffix: 'v6',        label: 'IPv6', name: ' IPv6' },
-        { key: 'dual', suffix: 'dualstack', label: '双栈', name: ' 双栈' }
+        { key: 'ipv4', suffix: 'v4',        label: 'IPv4', name: 'IPv4' },
+        { key: 'ipv6', suffix: 'v6',        label: 'IPv6', name: 'IPv6' },
+        { key: 'dual', suffix: 'dualstack', label: '双栈', name: '' }
     ];
 
     const nodeKey = (province, carrier) => province + '|' + carrier;
