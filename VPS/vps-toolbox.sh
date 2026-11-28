@@ -16,7 +16,7 @@
 # ==============================================================================
 set -uo pipefail
 
-VERSION="3.32"
+VERSION="3.33"
 
 # 安装后的命令名
 CMD_NAME="qc"
@@ -733,6 +733,9 @@ _ipv6_restore_hint() {
     return 0
   fi
   warn "当前没有 IPv6 地址 —— 需要重新触发网络配置才会回来"
+  if [ "${IPV6_STATIC_RESTORED:-0}" = 1 ]; then
+    dim "  已拷回 static 配置，重启网络后静态地址就会回来"
+  fi
   local tool=""
   if [ -d /etc/netplan ] && ls /etc/netplan/*.yaml >/dev/null 2>&1; then
     tool="netplan";  dim "  Ubuntu(netplan):  netplan apply"
@@ -972,6 +975,35 @@ _ipv6_disable_permanent() {
 }
 
 
+# 把之前永久禁用时注释掉的 inet6 static 段拷回。
+# 询问后自动拷回；备份保留不删，方便回滚。必须在「地址/重启网络」提示之前调用，
+# 否则 static 地址在重启网络时仍是注释状态，加不回来。
+_ipv6_restore_static_baks() {
+  local f files=""
+  for f in /etc/network/interfaces /etc/network/interfaces.d/*; do
+    [ -f "$f.bak-ipv6" ] || continue
+    files="$files $f"
+  done
+  [ -n "$files" ] || return 0
+  echo
+  info "检测到之前注释掉的 inet6 static 配置备份："
+  for f in $files; do dim "  $f.bak-ipv6  ->  $f"; done
+  if ! confirm "要现在把这些 static 段拷回吗？"; then
+    dim "  已跳过 —— 地址没回来时手动执行："
+    for f in $files; do dim "    cp -p $f.bak-ipv6 $f"; done
+    return 0
+  fi
+  for f in $files; do
+    if cp -p "$f.bak-ipv6" "$f" 2>/dev/null; then
+      ok "已拷回：$f（备份保留 $f.bak-ipv6，可随时回滚）"
+      IPV6_STATIC_RESTORED=1
+    else
+      warn "拷回失败：$f —— 手动执行：cp -p $f.bak-ipv6 $f"
+    fi
+  done
+  return 0
+}
+
 _ipv6_restore() {
   local has_conf=0 has_svc=0
   [ -f /etc/sysctl.d/99-disable-ipv6.conf ] && has_conf=1
@@ -986,6 +1018,8 @@ _ipv6_restore() {
         sysctl -w net.ipv6.conf.default.disable_ipv6=0 >/dev/null 2>&1
         _ipv6_apply 0 >/dev/null 2>&1 || true
         ok "已在运行时恢复"
+        IPV6_STATIC_RESTORED=0
+        _ipv6_restore_static_baks
         _ipv6_restore_hint
       fi
     else
@@ -1033,13 +1067,10 @@ _ipv6_restore() {
   # 恢复确认成功后再删备份（以前先删再查，失败就丢了备份）
   rm -f "$bak"
   ok "IPv6 已恢复启用"
-  # 之前注释过 static 段的话，只恢复 sysctl 地址回不来，得先把备份拷回去
-  local f
-  for f in /etc/network/interfaces /etc/network/interfaces.d/*; do
-    [ -f "$f.bak-ipv6" ] || continue
-    dim "  注意：$f.bak-ipv6 还在，说明之前注释过 static 段"
-    dim "  地址没回来时先恢复它：cp $f.bak-ipv6 $f"
-  done
+  # 之前注释过 static 段的话，只恢复 sysctl 地址回不来：
+  # 先拷回配置（保留备份），再做地址/重启网络提示，顺序不能反。
+  IPV6_STATIC_RESTORED=0
+  _ipv6_restore_static_baks
   _ipv6_restore_hint
 }
 
