@@ -16,7 +16,7 @@
 # ==============================================================================
 set -uo pipefail
 
-VERSION="3.35"
+VERSION="3.36"
 
 # 安装后的命令名
 CMD_NAME="qc"
@@ -1388,6 +1388,63 @@ _speedtest_install() {
   return 0
 }
 
+# 拉取地区节点 CSV（spiritLHLS/speedtest.net-CN-ID，每天更新），按地区缓存到 /tmp，当天有效
+# 用法：_speedtest_region_csv <国家代码或名称> ; 成功则回显csv路径，失败返回1
+_speedtest_region_csv() {
+  local q="${1:-}" key csv cache url
+  case "$q" in
+    SG|sg|Singapore|singapore|新加坡) key=SG ;;
+    HK|hk|HongKong|hongkong|香港)      key=HK ;;
+    JP|jp|Japan|japan|日本)            key=JP ;;
+    TW|tw|Taiwan|taiwan|台湾)          key=TW ;;
+    CN|cn|China|china|中国|大陆)        key=CN ;;
+    *) key="$(printf '%s' "$q" | tr '[:lower:]' '[:upper:]' | tr -cd 'A-Z')" ;;
+  esac
+  [ -n "$key" ] || { err "地区不能为空"; return 1; }
+  cache="${TMPDIR:-/tmp}/vpst-speedtest-${key}-$(date +%Y%m%d).csv"
+  if [ -s "$cache" ]; then
+    csv="$cache"
+  else
+    url="https://raw.githubusercontent.com/spiritLHLS/speedtest.net-CN-ID/main/${key}.csv"
+    step "下载 ${key} 地区节点列表" >&2
+    dim "$url" >&2
+    if ! fetch "$url" "$cache"; then
+      err "节点列表下载失败：地区代码 $key 可能不存在（支持 SG/HK/JP/TW/CN）"
+      rm -f "$cache"; return 1
+    fi
+    if ! head -1 "$cache" | grep -qi '^id,'; then
+      err "节点列表格式异常，拒绝使用"; rm -f "$cache"; return 1
+    fi
+    csv="$cache"
+  fi
+  printf '%s\n' "$csv"
+  return 0
+}
+
+# 展示地区节点并让用户挑 ID：成功后把 ID 写入全局变量 SPEEDTEST_PICKED_ID
+_speedtest_pick_region() {
+  local csv q
+  if ! ask "  输入地区（SG新加坡/HK香港/JP日本/TW台湾/CN中国大陆，回车默认 SG）: " q; then return 0; fi
+  q="${q:-SG}"
+  csv="$(_speedtest_region_csv "$q")" || return 0
+
+  echo
+  info "节点列表（ID  城市  运营商）—— 输入数字 ID 测速，直接回车取消："
+  hr
+  # CSV: id,country_code,country,city,ip,host,port,supplier
+  awk -F',' 'NR>1 && $1 ~ /^[0-9]+$/ {printf "  %-8s %-22s %s\n", $1, $4, $8}' "$csv" | head -60
+  hr
+  local id
+  if ! ask "  粘贴要用的服务器 ID（回车取消）: " id; then return 0; fi
+  id="$(printf '%s' "$id" | tr -cd '0-9')"
+  if [ -z "$id" ]; then dim "  已取消"; return 0; fi
+  if ! awk -F',' -v i="$id" 'NR>1 && $1==i {f=1} END{exit !f}' "$csv"; then
+    err "ID $id 不在 $q 节点列表里，请从上面复制"; return 0
+  fi
+  SPEEDTEST_PICKED_ID="$id"
+  return 0
+}
+
 act_speedtest() {
   step "Speedtest 测速 —— Ookla 官方 CLI"
   info "测下载 / 上传 / 延迟 / 丢包，走 Speedtest 全球服务器网络"
@@ -1412,12 +1469,15 @@ act_speedtest() {
     echo
     info "  1) 安装 / 更新 Speedtest CLI"
     info "  2) 开始测速（自动选最近服务器）"
-    info "  3) 指定服务器测速（先列服务器再选 ID）"
-    info "  4) 列出附近服务器"
-    info "  5) 卸载（只删 /usr/local/bin/speedtest）"
+    info "  3) 指定服务器测速（输入 ID，或列出 Ookla 附近节点）"
+    info "  4) 列出 Ookla 附近服务器（按 IP 定位，可能不准）"
+    info "  5) 按国家/地区选节点 ★ 推荐（IP 定位不准时用）"
+    info "  6) 卸载（只删 /usr/local/bin/speedtest）"
     info "  0) 返回"
     echo
-    if ! ask "  请选择 [0-5]: " a; then return 0; fi
+    dim "  提示：若 IP 定位与实际所在地不符（如人在新加坡却显示德国），用 5 选地区节点"
+    echo
+    if ! ask "  请选择 [0-6]: " a; then return 0; fi
 
     case "${a:-0}" in
       1)
@@ -1456,6 +1516,20 @@ act_speedtest() {
         /usr/local/bin/speedtest --accept-license --accept-gdpr --servers < /dev/tty 2>&1 || true
         ;;
       5)
+        if [ ! -x /usr/local/bin/speedtest ]; then
+          warn "还没安装本工具管理的 Speedtest，请先选 1"
+          continue
+        fi
+        SPEEDTEST_PICKED_ID=""
+        _speedtest_pick_region
+        if [ -n "$SPEEDTEST_PICKED_ID" ]; then
+          echo
+          info "用地区节点 $SPEEDTEST_PICKED_ID 开始测速，约需 30-40 秒 ..."
+          echo
+          /usr/local/bin/speedtest --accept-license --accept-gdpr --server-id="$SPEEDTEST_PICKED_ID" < /dev/tty 2>&1
+        fi
+        ;;
+      6)
         if [ ! -x /usr/local/bin/speedtest ] && [ ! -f /usr/local/bin/speedtest ]; then
           dim "  本工具未安装 Speedtest，无需卸载"
           continue
