@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
 # =============================================================================
 #  emby-rp — Emby / Jellyfin 反向代理管理器
-#  单文件 · 无外部依赖 · 支持独立反代与前后端分离反代
+#  单文件 · 无外部依赖 · 支持前后端分离反代与路径网关
 #  引擎：Caddy（自动 HTTPS） | Nginx（配合 certbot）
 #
 #  设计要点
-#   1. split 模式默认「不剥前缀」(keep)：源站 Emby 的 Base URL 设为 /emby，
+#   1. split 模式（默认）「不剥前缀」(keep)：源站 Emby 的 Base URL 设为 /emby，
 #      官方 Web UI / WebSocket / 图片 / HLS 全部自带前缀，不会出现半残状态。
 #      需要兼容 Base URL 留空的后端时用 --strip。
 #   2. /emby 前缀可以随便用。
@@ -14,13 +14,14 @@
 #      播放器自己带前缀，源站看到的是干净路径。官方 Emby Web/App 不会带前缀，不适用。
 #   4. path 网关会重写 Location / Content-Location 响应头（v1.2.1）：源站绝对 URL
 #      与根相对路径都补齐对外前缀，已带前缀的原样保留，避免 302 跳出路径前缀。
-#   5. 所有落地物登记在 /etc/emby-rp 下，uninstall 按清单清除并自检残留。
-#   6. 不使用 set -e，避免单条命令失败导致半途退出留下残局。
+#   5. v1.3.0 移除 standalone 独立反代模式，只保留 split 与 path。
+#   6. 所有落地物登记在 /etc/emby-rp 下，uninstall 按清单清除并自检残留。
+#   7. 不使用 set -e，避免单条命令失败导致半途退出留下残局。
 # =============================================================================
 set -uo pipefail
 
 CMD_NAME="emby-rp"
-VERSION="1.2.1"
+VERSION="1.3.0"
 
 CONF_DIR="/etc/emby-rp"
 SITES_DIR="$CONF_DIR/sites"
@@ -123,7 +124,7 @@ state_get() {
 
 # ---------- 站点元数据 ----------
 reset_site_vars() {
-	SITE_NAME=""; SITE_DOMAIN=""; SITE_ENGINE="caddy"; SITE_MODE="standalone"
+	SITE_NAME=""; SITE_DOMAIN=""; SITE_ENGINE="caddy"; SITE_MODE="split"
 	SITE_PREFIX="/emby"; SITE_STRIP=0
 	SITE_FRONTEND=""; SITE_UPSTREAM=""
 	SITE_TLS="auto"; SITE_CERT=""; SITE_KEY=""; SITE_EMAIL=""
@@ -657,7 +658,7 @@ render_caddy() {
 		printf '\thandle %s {\n\t\tredir * %s/ 308\n\t}\n\n' "$SITE_PREFIX" "$SITE_PREFIX"
 		caddy_frontend_block $'\t'
 	else
-		caddy_proxy_block $'\t' "$SITE_UPSTREAM" ""
+		die "未知站点模式：$SITE_MODE（仅支持 split / path）"
 	fi
 	printf '}\n'
 }
@@ -882,10 +883,7 @@ nginx_route_body() {
 		printf '%s}\n\n' "$ind"
 		nginx_frontend_body "$ind" "$mapvar"
 	else
-		printf '%slocation / {\n' "$ind"
-		printf '%s    proxy_pass %s;\n' "$ind" "$SITE_UPSTREAM"
-		nginx_proxy_common "${ind}    " "$mapvar" ""
-		printf '%s}\n' "$ind"
+		die "未知站点模式：$SITE_MODE（仅支持 split / path）"
 	fi
 }
 
@@ -1331,21 +1329,19 @@ cmd_add() {
 
 	# ---------- 模式 ----------
 	if [[ -z "$mode" ]]; then
-		mode="standalone"
+		mode="split"
 		if [[ $yes -eq 0 ]]; then
-			printf '  1) 独立反代     %s域名根路径就是 Emby（反代别人的 Emby / 推流域名选这个）%s\n' "$C_D" "$C_0" >&2
-			printf '  2) 前后端分离   %s根路径给前端，/前缀 回源 Emby 后端%s\n' "$C_D" "$C_0" >&2
-			printf '  3) 路径网关     %s一个域名多条路径，每条反代不同 Emby（播放器需支持填路径）%s\n' "$C_D" "$C_0" >&2
+			printf '  1) 前后端分离   %s根路径给前端，/前缀 回源 Emby 后端（默认）%s\n' "$C_D" "$C_0" >&2
+			printf '  2) 路径网关     %s一个域名多条路径，每条反代不同 Emby（播放器需支持填路径）%s\n' "$C_D" "$C_0" >&2
 			pick="$(ask "选择模式" "1")"
 			case "$pick" in
-				1|[Ss]tandalone|s|S) mode="standalone" ;;
-				2|[Ss]plit) mode="split" ;;
-				3|[Pp]ath) mode="path" ;;
+				1|[Ss]plit) mode="split" ;;
+				2|[Pp]ath) mode="path" ;;
 				*) die "无效选项：$pick" ;;
 			esac
 		fi
 	fi
-	case "$mode" in standalone|split|path) ;; *) die "--mode 只能是 standalone / split / path" ;; esac
+	case "$mode" in split|path) ;; *) die "--mode 只能是 split / path" ;; esac
 
 	# ---------- 前缀与前端 ----------
 	if [[ "$mode" == "path" ]]; then
@@ -1556,8 +1552,6 @@ cmd_add() {
 			printf '   Jellyfin: 控制台 → 网络 → Base URL = %s\n' "$prefix"
 			printf '   %s设完重启 Emby，官方 Web UI 会自动带着 %s 前缀工作。%s\n' "$C_D" "$prefix" "$C_0"
 		fi
-	else
-		printf '   模式       独立反代（整站）\n'
 	fi
 	printf '\n'
 	self_install
@@ -2391,9 +2385,8 @@ ${CMD_NAME} ${VERSION} — Emby / Jellyfin 反向代理管理器
 add 选项：
   -d, --domain <域名>            主域名（必填）
   -e, --engine caddy|nginx       默认 caddy
-  -m, --mode standalone|split|path
-                                 standalone=独立 / split=前后端分离 / path=路径网关
-                                 默认 standalone
+  -m, --mode split|path
+                                 split=前后端分离（默认） / path=路径网关
   -p, --prefix </emby>           split 模式对外前缀，默认 /emby
       --keep / --strip           split 模式是否保留前缀，默认 keep
   -F, --frontend <dir:/path|URL> split 模式的前端位置
@@ -2420,11 +2413,8 @@ add 选项：
   -y, --yes                      全部用默认值，不提问
 
 examples:
-  # 独立反代（整站 HTTPS）
-  ${CMD_NAME} add -d emby.example.com -y
-
-  # 前后端分离：域名根给前端，/emby 给后端，保留前缀
-  ${CMD_NAME} add -d emby.example.com -m split -p /emby \\
+  # 前后端分离（默认模式）：域名根给前端，/emby 给后端，保留前缀
+  ${CMD_NAME} add -d emby.example.com -p /emby \\
       -F dir:/var/www/emby-web -u http://127.0.0.1:8096 -y
 
   # 前后端分离 + Nginx + 后端是自签 HTTPS
