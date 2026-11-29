@@ -15,13 +15,16 @@
 #   4. path 网关会重写 Location / Content-Location 响应头（v1.2.1）：源站绝对 URL
 #      与根相对路径都补齐对外前缀，已带前缀的原样保留，避免 302 跳出路径前缀。
 #   5. v1.3.0 移除 standalone 独立反代模式，只保留 split 与 path。
+#   6. v1.3.1 修复 route 命令族的子 shell 变量丢失 bug：route_gateway_site 用命令
+#      替换调用导致 load_site 加载的 SITE_ENGINE/SITE_NAME 丢失，nginx 网关被误判为
+#      caddy；改用全局变量 GW_FOUND 在当前 shell 加载。
 #   6. 所有落地物登记在 /etc/emby-rp 下，uninstall 按清单清除并自检残留。
 #   7. 不使用 set -e，避免单条命令失败导致半途退出留下残局。
 # =============================================================================
 set -uo pipefail
 
 CMD_NAME="emby-rp"
-VERSION="1.3.0"
+VERSION="1.3.1"
 
 CONF_DIR="/etc/emby-rp"
 SITES_DIR="$CONF_DIR/sites"
@@ -1654,11 +1657,16 @@ find_gateway_by_domain() {
 	return 1
 }
 
+GW_FOUND=""
 route_gateway_site() {
+	# 关键：不能用命令替换调用本函数——load_site 设置的 SITE_* 是全局变量，
+	# 命令替换会在子 shell 中执行，导致 SITE_ENGINE/SITE_NAME 等丢失（曾误走 caddy 分支）。
+	# 改为把网关名与已加载的站点变量都留在当前 shell，调用方读 GW_FOUND。
 	local domain="$1" gw
+	GW_FOUND=""
 	gw="$(find_gateway_by_domain "$domain")" || die "找不到域名 $domain 的 path 网关。先用 ${CMD_NAME} add -d $domain -m path -y 创建网关。"
 	load_site "$gw" || die "读取网关 $gw 失败"
-	printf '%s' "$gw"
+	GW_FOUND="$gw"
 }
 
 cmd_route_add() {
@@ -1692,7 +1700,8 @@ cmd_route_add() {
 		esac
 	done
 
-	local gw; gw="$(route_gateway_site "$domain")"
+	route_gateway_site "$domain" || return 1
+	local gw="$GW_FOUND"
 	[[ -n "$gw" ]] || return 1
 
 	# 路径：path 模式默认 strip（播放器自己带前缀）
@@ -1769,7 +1778,8 @@ cmd_route_remove() {
 			*) die "route remove 未知参数：$1" ;;
 		esac
 	done
-	local gw; gw="$(route_gateway_site "$domain")"
+	route_gateway_site "$domain" || return 1
+	local gw="$GW_FOUND"
 	[[ -n "$gw" ]] || return 1
 	[[ -n "$path" ]] || die "缺少 -p <路径>"
 	path="$(normalize_route_path "$path")"
@@ -1789,7 +1799,8 @@ cmd_route_list() {
 			*) die "route list 未知参数：$1" ;;
 		esac
 	done
-	local gw; gw="$(route_gateway_site "$domain")"
+	route_gateway_site "$domain" || return 1
+	local gw="$GW_FOUND"
 	[[ -n "$gw" ]] || return 1
 	local f; f="$(routes_file "$gw")"
 	hr
@@ -1828,7 +1839,8 @@ cmd_route_check() {
 			*) die "route check 未知参数：$1" ;;
 		esac
 	done
-	local gw; gw="$(route_gateway_site "$domain")"
+	route_gateway_site "$domain" || return 1
+	local gw="$GW_FOUND"
 	[[ -n "$gw" ]] || return 1
 	local base scheme port
 	base="$(site_public_base)"; scheme="http"; port="$SITE_HTTP_PORT"
