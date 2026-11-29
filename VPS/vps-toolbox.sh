@@ -16,7 +16,7 @@
 # ==============================================================================
 set -uo pipefail
 
-VERSION="3.34"
+VERSION="3.35"
 
 # 安装后的命令名
 CMD_NAME="qc"
@@ -1332,6 +1332,153 @@ act_iperf3() {
   done
 }
 
+
+# ---------------------------------------------------------------- Speedtest 测速（Ookla 官方 CLI，tarball 直装，不碰 apt 源）
+# 官方静态 tarball：解压后单个二进制，装到 /usr/local/bin/speedtest，卸载删这一个文件即可。
+# 覆盖 x86_64 / aarch64 / armhf / armel / i386；musl 静态链接，不依赖系统 glibc。
+_speedtest_arch() {
+  local m; m="$(uname -m 2>/dev/null)"
+  case "$m" in
+    x86_64|amd64) echo x86_64 ;;
+    aarch64|arm64) echo aarch64 ;;
+    armv7*|armv6*|armhf) echo armhf ;;
+    armv5*|armel) echo armel ;;
+    i386|i486|i586|i686) echo i386 ;;
+    *) echo "" ;;
+  esac
+}
+
+_speedtest_install() {
+  local arch url tmp tgz rc
+  arch="$(_speedtest_arch)"
+  [ -n "$arch" ] || { err "不支持的 CPU 架构：$(uname -m)"; return 1; }
+  url="https://install.speedtest.net/app/cli/ookla-speedtest-1.2.0-linux-${arch}.tgz"
+  tmp="$(mktemp -d "${TMPDIR:-/tmp}/vpst-speedtest.$$.XXXXXX")" || { err "无法创建临时目录"; return 1; }
+  tgz="$tmp/speedtest.tgz"
+
+  step "下载 Ookla Speedtest CLI（$arch）"
+  dim "$url"
+  if ! fetch "$url" "$tgz"; then err "下载失败（网络不通 / 地址失效）"; rm -rf "$tmp"; return 1; fi
+  if ! gzip -t "$tgz" 2>/dev/null; then
+    err "下载内容不是有效的压缩包，拒绝安装"
+    rm -rf "$tmp"; return 1
+  fi
+  if ! tar -xzf "$tgz" -C "$tmp" speedtest 2>/dev/null || [ ! -s "$tmp/speedtest" ]; then
+    err "解压失败（压缩包内没有 speedtest 二进制）"; rm -rf "$tmp"; return 1
+  fi
+  # 内容校验：确认是 Ookla 官方二进制，防止下到错东西
+  if ! "$tmp/speedtest" --version 2>&1 | grep -qi 'Speedtest by Ookla'; then
+    err "内容校验失败：不是 Ookla 官方 CLI，拒绝安装"
+    rm -rf "$tmp"; return 1
+  fi
+
+  step "安装到 /usr/local/bin/speedtest"
+  if command -v install >/dev/null 2>&1; then
+    install -m 0755 "$tmp/speedtest" /usr/local/bin/speedtest
+  else
+    cp "$tmp/speedtest" /usr/local/bin/speedtest && chmod 0755 /usr/local/bin/speedtest
+  fi
+  rc=$?
+  rm -rf "$tmp"
+  if [ "$rc" -ne 0 ] || [ ! -x /usr/local/bin/speedtest ]; then
+    err "安装失败（可能需要 root 权限）"; return 1
+  fi
+  ok "已安装：$(/usr/local/bin/speedtest --version 2>&1 | head -1)"
+  dim "  不写 apt 源、不放配置文件——卸载时删这一个文件即可"
+  return 0
+}
+
+act_speedtest() {
+  step "Speedtest 测速 —— Ookla 官方 CLI"
+  info "测下载 / 上传 / 延迟 / 丢包，走 Speedtest 全球服务器网络"
+  echo
+
+  local b a sid format
+  while true; do
+    echo
+    hr
+    if [ -x /usr/local/bin/speedtest ]; then
+      ok "当前状态：已安装"
+      dim "  $(/usr/local/bin/speedtest --version 2>&1 | head -1)"
+    elif command -v speedtest >/dev/null 2>&1; then
+      warn "检测到 speedtest 命令，但不在 /usr/local/bin"
+      dim "  路径：$(command -v speedtest)"
+      dim "  本工具只会管理自己装的 /usr/local/bin/speedtest，不动其它来源"
+    else
+      warn "当前状态：未安装"
+      dim "  选 1 安装（官方 tarball，约 1 MB，不碰 apt 源）"
+    fi
+    hr
+    echo
+    info "  1) 安装 / 更新 Speedtest CLI"
+    info "  2) 开始测速（自动选最近服务器）"
+    info "  3) 指定服务器测速（先列服务器再选 ID）"
+    info "  4) 列出附近服务器"
+    info "  5) 卸载（只删 /usr/local/bin/speedtest）"
+    info "  0) 返回"
+    echo
+    if ! ask "  请选择 [0-5]: " a; then return 0; fi
+
+    case "${a:-0}" in
+      1)
+        _speedtest_install
+        ;;
+      2|3)
+        if [ ! -x /usr/local/bin/speedtest ]; then
+          warn "还没安装本工具管理的 Speedtest，请先选 1"
+          continue
+        fi
+        if [ "$a" = 3 ]; then
+          if ! ask "  服务器 ID（留空则列出服务器）: " sid; then return 0; fi
+          if [ -z "$sid" ]; then
+            info "列出附近服务器 ..."
+            /usr/local/bin/speedtest --accept-license --accept-gdpr --servers < /dev/tty 2>&1 || true
+            echo
+            if ! ask "  复制上面的 ID 粘贴到这里（直接回车取消）: " sid; then continue; fi
+            [ -z "$sid" ] && continue
+          fi
+        fi
+        echo
+        info "开始测速，约需 30-40 秒 ..."
+        echo
+        if [ "$a" = 3 ] && [ -n "$sid" ]; then
+          /usr/local/bin/speedtest --accept-license --accept-gdpr --server-id="$sid" < /dev/tty 2>&1
+        else
+          /usr/local/bin/speedtest --accept-license --accept-gdpr < /dev/tty 2>&1
+        fi
+        ;;
+      4)
+        if [ ! -x /usr/local/bin/speedtest ]; then
+          warn "还没安装本工具管理的 Speedtest，请先选 1"
+          continue
+        fi
+        info "列出附近服务器 ..."
+        /usr/local/bin/speedtest --accept-license --accept-gdpr --servers < /dev/tty 2>&1 || true
+        ;;
+      5)
+        if [ ! -x /usr/local/bin/speedtest ] && [ ! -f /usr/local/bin/speedtest ]; then
+          dim "  本工具未安装 Speedtest，无需卸载"
+          continue
+        fi
+        if ! confirm_explicit "确认删除 /usr/local/bin/speedtest？"; then
+          dim "  已取消"
+          continue
+        fi
+        rm -f /usr/local/bin/speedtest
+        if [ ! -e /usr/local/bin/speedtest ]; then
+          ok "已卸载（/usr/local/bin/speedtest 已删除）"
+          if command -v speedtest >/dev/null 2>&1; then
+            warn "系统里还有其它来源的 speedtest：$(command -v speedtest)（本工具未动它）"
+          fi
+        else
+          err "删除失败，请手动：rm -f /usr/local/bin/speedtest"
+        fi
+        ;;
+      *) return 0 ;;
+    esac
+  done
+}
+
 # 确保 aria2 已安装，未装则安装；成功返回 0
 _aria2_ensure_installed() {
   if command -v aria2c >/dev/null 2>&1; then
@@ -2170,6 +2317,7 @@ menu() {
   printf '  %s%2s)%s  查看系统状态汇总\n' "$CYAN$BOLD" "17" "$NC"
   printf '  %s%2s)%s  安装/卸载 qc 快捷命令\n' "$CYAN$BOLD" "18" "$NC"
   printf '  %s%2s)%s  %s重装系统 (DD)%s\n' "$CYAN$BOLD" "19" "$NC" "$RED" "$NC"
+  printf '  %s%2s)%s  Speedtest 测速\n' "$CYAN$BOLD" "20" "$NC"
   printf '  %s%2s)%s  %s退出%s\n' "$CYAN$BOLD" "0" "$NC" "$DIM" "$NC"
   hr
 }
@@ -2179,7 +2327,7 @@ main() {
   while true; do
     banner
     menu
-    if ! ask "  ${BOLD}请输入选项${NC} [0-19]: " choice; then
+    if ! ask "  ${BOLD}请输入选项${NC} [0-20]: " choice; then
       printf '\n  %s输入结束，退出%s\n\n' "$CYAN" "$NC"; exit 0
     fi
     case "${choice:-}" in
@@ -2202,6 +2350,7 @@ main() {
       17) act_status ;;
       18) act_qc_menu ;;
       19) act_reinstall ;;
+      20) act_speedtest ;;
 
       0|q|Q|quit|exit) printf '\n  %s再见%s\n\n' "$CYAN" "$NC"; exit 0 ;;
       "") continue ;;
@@ -2231,6 +2380,7 @@ VPS 常用工具箱
   nodequality   NodeQuality 测评
   tcpquality    TcpQuality 测试
   iperf3        iperf3 服务端（状态 / 启动 / 停止，用完可关）
+  speedtest     Speedtest 测速（Ookla 官方 CLI，安装/测速/卸载）
   aria2         aria2 下载工具（安装 / 下载 / 进度 / 清除 / 网页下载）
   warp          WARP (warp-go) —— 给纯 IPv6 机器加 IPv4 出口
   ipv6          IPv6 管理 —— 临时/永久禁用或恢复
@@ -2258,6 +2408,7 @@ case "${1:-}" in
   nodequality|nq)         act_nodequality ;;
   tcpquality|tq)          act_tcpquality ;;
   iperf3|iperf)           act_iperf3 ;;
+  speedtest|st)           act_speedtest ;;
   aria2)                  act_aria2 ;;
   warp|warpgo|warp-go)    act_warpgo ;;
   ipv6|ipv6mgr)           act_ipv6 ;;
