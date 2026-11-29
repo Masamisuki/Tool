@@ -12,13 +12,15 @@
 #   3. path 网关模式（v1.2.0）：一个域名挂多条路径，每条路径反代到不同 Emby。
 #      回源默认 strip 前缀——给「能填路径」的播放器用（SenPlayer / Infuse 等），
 #      播放器自己带前缀，源站看到的是干净路径。官方 Emby Web/App 不会带前缀，不适用。
-#   4. 所有落地物登记在 /etc/emby-rp 下，uninstall 按清单清除并自检残留。
-#   5. 不使用 set -e，避免单条命令失败导致半途退出留下残局。
+#   4. path 网关会重写 Location / Content-Location 响应头（v1.2.1）：源站绝对 URL
+#      与根相对路径都补齐对外前缀，已带前缀的原样保留，避免 302 跳出路径前缀。
+#   5. 所有落地物登记在 /etc/emby-rp 下，uninstall 按清单清除并自检残留。
+#   6. 不使用 set -e，避免单条命令失败导致半途退出留下残局。
 # =============================================================================
 set -uo pipefail
 
 CMD_NAME="emby-rp"
-VERSION="1.2.0"
+VERSION="1.2.1"
 
 CONF_DIR="/etc/emby-rp"
 SITES_DIR="$CONF_DIR/sites"
@@ -564,6 +566,24 @@ caddy_proxy_block() {
 	printf '%s\theader_up X-Real-IP %s\n' "$ind" "$ip_expr"
 	# X-Forwarded-Proto / Host 由 reverse_proxy 默认透传，无需重复设置
 	[[ -n "$pubprefix" ]] && printf '%s\theader_up X-Forwarded-Prefix %s\n' "$ind" "$pubprefix"
+	# path 网关：重写 Location / Content-Location，避免 302 跳出路径前缀
+	if [[ "${SITE_MODE:-}" == "path" && -n "$pubprefix" ]]; then
+		local host eh ep base
+		host="$(upstream_host_only "$upstream")"
+		eh="$(_escape_host_regex "$host")"
+		ep="${pubprefix//./\\.}"
+		base="$(site_public_base)"
+		printf '%s\theader_down Location "(?i)^https?://%s(?::[0-9]+)?$" "%s%s/"\n' "$ind" "$eh" "$base" "$pubprefix"
+		printf '%s\theader_down Location "(?i)^https?://%s(?::[0-9]+)?/(.*)$" "%s%s/$1"\n' "$ind" "$eh" "$base" "$pubprefix"
+		printf '%s\theader_down Location "^%s(?:/(.*))?$" "emby-rp-pfx-keep://$1"\n' "$ind" "$ep"
+		printf '%s\theader_down Location "^/(.*)$" "%s/$1"\n' "$ind" "$pubprefix"
+		printf '%s\theader_down Location "^emby-rp-pfx-keep://(.*)$" "%s/$1"\n' "$ind" "$pubprefix"
+		printf '%s\theader_down Content-Location "(?i)^https?://%s(?::[0-9]+)?$" "%s%s/"\n' "$ind" "$eh" "$base" "$pubprefix"
+		printf '%s\theader_down Content-Location "(?i)^https?://%s(?::[0-9]+)?/(.*)$" "%s%s/$1"\n' "$ind" "$eh" "$base" "$pubprefix"
+		printf '%s\theader_down Content-Location "^%s(?:/(.*))?$" "emby-rp-pfx-keep://$1"\n' "$ind" "$ep"
+		printf '%s\theader_down Content-Location "^/(.*)$" "%s/$1"\n' "$ind" "$pubprefix"
+		printf '%s\theader_down Content-Location "^emby-rp-pfx-keep://(.*)$" "%s/$1"\n' "$ind" "$pubprefix"
+	fi
 	printf '%s}\n' "$ind"
 }
 
@@ -669,6 +689,56 @@ caddy_route_body_path() {
 	printf '\thandle {\n\t\trespond "emby-rp path gateway: append a configured path." 404\n\t}\n'
 }
 
+# ---------- 响应头重写（path 网关）----------
+# 路径 → nginx map 变量名安全片段：/xjd -> xjd，/a/b -> a_b
+_route_varkey() {
+	local p="${1#/}"; p="${p%/}"
+	[[ -n "$p" ]] || p="root"
+	printf '%s' "$p" | tr -c 'A-Za-z0-9_' '_'
+}
+
+# upstream host → 正则片段（点号转义，IPv6 加方括号）
+_escape_host_regex() {
+	local h="$1"
+	h="${h//./\\.}"
+	[[ "$h" == *:* ]] && h="\\[${h}\\]"
+	printf '%s' "$h"
+}
+
+# 为 path 网关输出 Location / Content-Location 重写 map（http 上下文，必须在 server 之前）
+nginx_emit_path_header_maps() {
+	local mapvar="$1" name="$2" f line path upstream _rest key host eh prefix ep base
+	f="$(routes_file "$name")"
+	[[ -f "$f" && "$(route_count "$name")" -gt 0 ]] || return 0
+	base="$(site_public_base)"
+	while IFS= read -r line || [[ -n "$line" ]]; do
+		[[ -z "$line" || "$line" == \#* ]] && continue
+		# 最后一个 read 变量会吞掉剩余字段，加 _rest 占位避免 upstream 被污染
+		IFS='|' read -r path upstream _rest <<< "$line"
+		[[ -n "$path" && -n "$upstream" ]] || continue
+		key="$(_route_varkey "$path")"
+		host="$(upstream_host_only "$upstream")"
+		eh="$(_escape_host_regex "$host")"
+		prefix="$path"; ep="${prefix//./\\.}"
+		cat <<EOF
+map \$upstream_http_location \$emby_rp_loc_${mapvar}_${key} {
+    default \$upstream_http_location;
+    "~*^https?://${eh}(?::[0-9]+)?\$" "${base}${prefix}/";
+    "~*^https?://${eh}(?::[0-9]+)?/(.*)\$" "${base}${prefix}/\$1";
+    "~*^${ep}(?:/|\$)" \$upstream_http_location;
+    "~*^/(.*)\$" "${prefix}/\$1";
+}
+map \$upstream_http_content_location \$emby_rp_cloc_${mapvar}_${key} {
+    default \$upstream_http_content_location;
+    "~*^https?://${eh}(?::[0-9]+)?\$" "${base}${prefix}/";
+    "~*^https?://${eh}(?::[0-9]+)?/(.*)\$" "${base}${prefix}/\$1";
+    "~*^${ep}(?:/|\$)" \$upstream_http_content_location;
+    "~*^/(.*)\$" "${prefix}/\$1";
+}
+EOF
+	done < "$f"
+}
+
 # ---------- Nginx ----------
 nginx_proxy_common() {
 	local ind="$1" mapvar="$2" pubprefix="${3:-}"
@@ -683,13 +753,24 @@ nginx_proxy_common() {
 	esac
 	if [[ "$SITE_CF" == "1" ]]; then
 		printf '%sproxy_set_header X-Real-IP $http_cf_connecting_ip;\n' "$ind"
+		# CF 场景：以 CF-Connecting-IP 为准，不继承客户端伪造链
+		printf '%sproxy_set_header X-Forwarded-For $http_cf_connecting_ip;\n' "$ind"
 	else
 		printf '%sproxy_set_header X-Real-IP $remote_addr;\n' "$ind"
+		# 不继承客户端自带的 X-Forwarded-For，避免伪造来源链
+		printf '%sproxy_set_header X-Forwarded-For $remote_addr;\n' "$ind"
 	fi
-	printf '%sproxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;\n' "$ind"
 	printf '%sproxy_set_header X-Forwarded-Proto $scheme;\n' "$ind"
 	printf '%sproxy_set_header X-Forwarded-Host $host;\n' "$ind"
 	[[ -n "$pubprefix" ]] && printf '%sproxy_set_header X-Forwarded-Prefix %s;\n' "$ind" "$pubprefix"
+	# path 网关：用 map 重写 Location / Content-Location，避免 302 跳出路径前缀
+	if [[ "${SITE_MODE:-}" == "path" && -n "$pubprefix" ]]; then
+		local lkey; lkey="$(_route_varkey "$pubprefix")"
+		printf '%sproxy_hide_header Location;\n' "$ind"
+		printf '%sadd_header Location $emby_rp_loc_%s_%s always;\n' "$ind" "$mapvar" "$lkey"
+		printf '%sproxy_hide_header Content-Location;\n' "$ind"
+		printf '%sadd_header Content-Location $emby_rp_cloc_%s_%s always;\n' "$ind" "$mapvar" "$lkey"
+	fi
 	printf '%sproxy_buffering off;\n' "$ind"
 	printf '%sproxy_request_buffering off;\n' "$ind"
 	printf '%sproxy_read_timeout 3600s;\n' "$ind"
@@ -817,6 +898,8 @@ render_nginx() {
 	printf '    default upgrade;\n'
 	printf "    ''      close;\n"
 	printf '}\n\n'
+	# path 网关的 Location / Content-Location 重写 map
+	[[ "$SITE_MODE" == "path" ]] && nginx_emit_path_header_maps "$mapvar" "$SITE_NAME"
 
 	# ---- HTTP server：仅用于 ACME 校验 / 跳转 ----
 	printf 'server {\n'
@@ -857,6 +940,11 @@ render_nginx() {
 	printf '\nserver {\n'
 	nginx_listen_ssl_lines
 	printf '    server_name %s;\n\n' "$SITE_DOMAIN"
+	# path 网关：锁定 SNI 与 Host，避免被未知域名/IP 当作通用反代入口
+	if [[ "$SITE_MODE" == "path" ]]; then
+		printf '    if ($ssl_server_name != %s) { return 421; }\n' "$SITE_DOMAIN"
+		printf '    if ($host != %s) { return 421; }\n\n' "$SITE_DOMAIN"
+	fi
 	if [[ "$SITE_TLS" == "file" ]]; then
 		printf '    ssl_certificate     %s;\n' "$SITE_CERT"
 		printf '    ssl_certificate_key %s;\n' "$SITE_KEY"
