@@ -9,16 +9,20 @@
 #      官方 Web UI / WebSocket / 图片 / HLS 全部自带前缀，不会出现半残状态。
 #      需要兼容 Base URL 留空的后端时用 --strip。
 #   2. /emby 前缀可以随便用。
-#   3. 所有落地物登记在 /etc/emby-rp 下，uninstall 按清单清除并自检残留。
-#   4. 不使用 set -e，避免单条命令失败导致半途退出留下残局。
+#   3. path 网关模式（v1.2.0）：一个域名挂多条路径，每条路径反代到不同 Emby。
+#      回源默认 strip 前缀——给「能填路径」的播放器用（SenPlayer / Infuse 等），
+#      播放器自己带前缀，源站看到的是干净路径。官方 Emby Web/App 不会带前缀，不适用。
+#   4. 所有落地物登记在 /etc/emby-rp 下，uninstall 按清单清除并自检残留。
+#   5. 不使用 set -e，避免单条命令失败导致半途退出留下残局。
 # =============================================================================
 set -uo pipefail
 
 CMD_NAME="emby-rp"
-VERSION="1.1.8"
+VERSION="1.2.0"
 
 CONF_DIR="/etc/emby-rp"
 SITES_DIR="$CONF_DIR/sites"
+ROUTES_DIR="$CONF_DIR/routes"
 BACKUP_DIR="$CONF_DIR/backups"
 BIN_PATH="/usr/local/bin/${CMD_NAME}"
 ALIAS_NAME="emby"
@@ -182,6 +186,109 @@ list_site_names() {
 }
 
 site_count() { list_site_names | grep -c . || true; }
+
+# ---------- path 网关模式的路由表 ----------
+# 每个 path 站点有一个路由文件 $ROUTES_DIR/<name>.routes，每行一条路由，字段用 | 分隔：
+#   path|upstream|strip|insecure|rewrites|host_mode|host_value|cf
+# - path: /zz 这样的对外路径（validate_route_path 保证不含 | 和空格）
+# - rewrites: 空格分隔的 from=>to（与 SITE_REWRITES 同格式，不含 |）
+routes_file() { printf '%s/%s.routes' "$ROUTES_DIR" "$1"; }
+
+# 校验对外路径：斜杠开头，只允许字母数字和 . _ - /，不与内置路径冲突
+validate_route_path() {
+	local p="$1"
+	[[ "$p" == /* ]] || die "路径必须以 / 开头：$p"
+	[[ "$p" =~ ^/[A-Za-z0-9._/-]*$ ]] || die "路径只允许字母、数字和 . _ - /：$p"
+	[[ "$p" != "/" ]] || die "路径 / 是网关根路径，请用一个子路径（如 /emby）。"
+	case "$p" in
+		"/.well-known"|"/.well-known/"*|"/_emby_rp_health"|"/_emby_rp_health"*)
+			die "路径 $p 与内置路径冲突，请换一个。" ;;
+	esac
+	# 禁止子路径互相嵌套歧义：由 add 时检查前缀关系，这里只做基本校验
+	return 0
+}
+
+normalize_route_path() {
+	local p="${1:-}"
+	[[ "$p" == /* ]] || p="/$p"
+	while [[ "$p" != "/" && "$p" == */ ]]; do p="${p%/}"; done
+	printf '%s' "$p"
+}
+
+# 精确查找一条路由：找到则把字段解析到 R_* 全局并返回 0
+R_PATH=""; R_UPSTREAM=""; R_STRIP=""; R_INSECURE=""
+R_REWRITES=""; R_HOST_MODE=""; R_HOST_VALUE=""; R_CF=""
+find_route() {
+	local name="$1" want="$2" f line
+	f="$(routes_file "$name")"
+	[[ -f "$f" ]] || return 1
+	while IFS= read -r line || [[ -n "$line" ]]; do
+		[[ -z "$line" || "$line" == \#* ]] && continue
+		IFS='|' read -r R_PATH R_UPSTREAM R_STRIP R_INSECURE R_REWRITES R_HOST_MODE R_HOST_VALUE R_CF <<< "$line"
+		[[ "$R_PATH" == "$want" ]] && return 0
+	done < "$f"
+	return 1
+}
+
+list_routes() {
+	local name="$1" f line p
+	f="$(routes_file "$name")"
+	[[ -f "$f" ]] || return 0
+	while IFS= read -r line || [[ -n "$line" ]]; do
+		[[ -z "$line" || "$line" == \#* ]] && continue
+		p="${line%%|*}"
+		[[ -n "$p" ]] && printf '%s\n' "$p"
+	done < "$f"
+}
+
+route_count() { list_routes "$1" | grep -c . || true; }
+
+# 追加一条路由（path|upstream|strip|insecure|rewrites|host_mode|host_value|cf）
+append_route() {
+	local name="$1" path="$2" upstream="$3" strip="$4" insecure="$5"
+	local rewrites="$6" host_mode="$7" host_value="$8" cf="$9"
+	# 保险：即使调用方漏检，也不写入重复路径
+	if find_route "$name" "$path" >/dev/null 2>&1; then
+		err "路径 $path 已存在。"
+		return 1
+	fi
+	mkdir -p "$ROUTES_DIR"
+	printf '%s|%s|%s|%s|%s|%s|%s|%s\n' \
+		"$path" "$upstream" "$strip" "$insecure" "$rewrites" \
+		"$host_mode" "$host_value" "$cf" >> "$(routes_file "$name")"
+}
+
+# 删一条路由；删完若文件空了则一并删除文件
+delete_route() {
+	local name="$1" want="$2" f tmp line p
+	f="$(routes_file "$name")"
+	[[ -f "$f" ]] || return 0
+	tmp="$(mktemp "${f}.tmp.XXXXXX")" || return 1
+	local found=0
+	while IFS= read -r line || [[ -n "$line" ]]; do
+		p="${line%%|*}"
+		if [[ "$p" == "$want" ]]; then found=1; continue; fi
+		printf '%s\n' "$line" >> "$tmp"
+	done < "$f"
+	mv -f "$tmp" "$f"
+	if [[ $(route_count "$name") -eq 0 ]]; then rm -f "$f"; fi
+	return $((1 - found))
+}
+
+# 路径前缀冲突检查：新的 $1 与已有路径 $name 里任何一条互为前缀都拒绝
+# （nginx 的 ^~ 精确前缀匹配下，/a 和 /a/b 并存会语义混乱）
+check_route_overlap() {
+	local name="$1" want="$2" existing
+	while read -r existing; do
+		[[ -n "$existing" ]] || continue
+		if [[ "$want" == "$existing" ]]; then
+			die "路径 $want 已存在。"
+		fi
+		if [[ "$want" == "$existing"/* || "$existing" == "$want"/* ]]; then
+			die "路径 $want 与已有路径 $existing 存在前缀重叠，请换一个平级路径。"
+		fi
+	done < <(list_routes "$name")
+}
 
 # =============================================================================
 #  引擎层
@@ -515,7 +622,9 @@ render_caddy() {
 	printf '\t\trespond "ok" 200\n'
 	printf '\t}\n\n'
 
-	if [[ "$SITE_MODE" == "split" ]]; then
+	if [[ "$SITE_MODE" == "path" ]]; then
+		caddy_route_body_path
+	elif [[ "$SITE_MODE" == "split" ]]; then
 		if [[ "$SITE_STRIP" == "1" ]]; then
 			printf '\t# API/WebSocket：前缀在回源前被剥离（源站 Base URL 必须留空）\n'
 			printf '\thandle_path %s/* {\n' "$SITE_PREFIX"
@@ -531,6 +640,33 @@ render_caddy() {
 		caddy_proxy_block $'\t' "$SITE_UPSTREAM" ""
 	fi
 	printf '}\n'
+}
+
+# path 网关模式的 Caddy 渲染：每条路由一个 handle_path（剥前缀）块
+caddy_route_body_path() {
+	local f line
+	local sv si scf shm shv
+	f="$(routes_file "$SITE_NAME")"
+	if [[ ! -f "$f" || "$(route_count "$SITE_NAME")" -eq 0 ]]; then
+		printf '\trespond "emby-rp path gateway: no routes yet." 404\n'
+		return 0
+	fi
+	while IFS= read -r line || [[ -n "$line" ]]; do
+		[[ -z "$line" || "$line" == \#* ]] && continue
+		IFS='|' read -r R_PATH R_UPSTREAM R_STRIP R_INSECURE R_REWRITES R_HOST_MODE R_HOST_VALUE R_CF <<< "$line"
+		[[ -n "$R_PATH" && -n "$R_UPSTREAM" ]] || continue
+		sv="$SITE_UPSTREAM"; si="$SITE_UPSTREAM_INSECURE"; scf="$SITE_CF"; shm="$SITE_HOST_MODE"; shv="$SITE_HOST_VALUE"
+		SITE_UPSTREAM="$R_UPSTREAM"; SITE_UPSTREAM_INSECURE="$R_INSECURE"; SITE_CF="$R_CF"
+		SITE_HOST_MODE="$R_HOST_MODE"; SITE_HOST_VALUE="$R_HOST_VALUE"
+		printf '\t# route %s -> %s\n' "$R_PATH" "$R_UPSTREAM"
+		printf '\thandle_path %s/* {\n' "$R_PATH"
+		caddy_proxy_block $'\t\t' "$R_UPSTREAM" "$R_PATH"
+		printf '\t}\n\n'
+		printf '\thandle %s {\n\t\tredir * %s/ 308\n\t}\n\n' "$R_PATH" "$R_PATH"
+		SITE_UPSTREAM="$sv"; SITE_UPSTREAM_INSECURE="$si"; SITE_CF="$scf"; SITE_HOST_MODE="$shm"; SITE_HOST_VALUE="$shv"
+	done < "$f"
+	# 兜底：未匹配的路径给 404，不落到任何上游
+	printf '\thandle {\n\t\trespond "emby-rp path gateway: append a configured path." 404\n\t}\n'
 }
 
 # ---------- Nginx ----------
@@ -604,9 +740,54 @@ nginx_frontend_body() {
 	esac
 }
 
+# path 网关模式：遍历路由表，为每条路由生成一个 location 块。
+# 每条路由临时覆盖 SITE_* 全局以复用 nginx_proxy_common 的 header / rewrite 逻辑。
+nginx_route_body_path() {
+	local ind="$1" mapvar="$2" name="$3" f line
+	local sv ss si sr shm shv scf
+	f="$(routes_file "$name")"
+	if [[ ! -f "$f" || "$(route_count "$name")" -eq 0 ]]; then
+		printf '%s# 暂无路由。用 emby route add -d %s -p /路径 -u 上游 添加\n' "$ind" "$SITE_DOMAIN"
+		printf '%slocation / {\n' "$ind"
+		printf '%s    default_type text/plain;\n' "$ind"
+		printf '%s    return 404 "emby-rp path gateway: no routes yet.\\n";\n' "$ind"
+		printf '%s}\n' "$ind"
+		return 0
+	fi
+	while IFS= read -r line || [[ -n "$line" ]]; do
+		[[ -z "$line" || "$line" == \#* ]] && continue
+		IFS='|' read -r R_PATH R_UPSTREAM R_STRIP R_INSECURE R_REWRITES R_HOST_MODE R_HOST_VALUE R_CF <<< "$line"
+		[[ -n "$R_PATH" && -n "$R_UPSTREAM" ]] || continue
+		sv="$SITE_UPSTREAM"; ss="$SITE_STRIP"; si="$SITE_UPSTREAM_INSECURE"
+		sr="$SITE_REWRITES"; shm="$SITE_HOST_MODE"; shv="$SITE_HOST_VALUE"; scf="$SITE_CF"
+		SITE_UPSTREAM="$R_UPSTREAM"; SITE_STRIP="$R_STRIP"; SITE_UPSTREAM_INSECURE="$R_INSECURE"
+		SITE_REWRITES="$R_REWRITES"; SITE_HOST_MODE="$R_HOST_MODE"; SITE_HOST_VALUE="$R_HOST_VALUE"; SITE_CF="$R_CF"
+		printf '%slocation = %s {\n' "$ind" "$R_PATH"
+		printf '%s    return 308 %s/;\n' "$ind" "$R_PATH"
+		printf '%s}\n\n' "$ind"
+		printf '%slocation ^~ %s/ {\n' "$ind" "$R_PATH"
+		if [[ "$R_STRIP" == "1" ]]; then
+			printf '%s    proxy_pass %s/;\n' "$ind" "$R_UPSTREAM"
+		else
+			printf '%s    proxy_pass %s;\n' "$ind" "$R_UPSTREAM"
+		fi
+		nginx_proxy_common "${ind}    " "$mapvar" "$R_PATH"
+		printf '%s}\n\n' "$ind"
+		SITE_UPSTREAM="$sv"; SITE_STRIP="$ss"; SITE_UPSTREAM_INSECURE="$si"
+		SITE_REWRITES="$sr"; SITE_HOST_MODE="$shm"; SITE_HOST_VALUE="$shv"; SITE_CF="$scf"
+	done < "$f"
+	# 根路径：提示带路径访问，不反代任何上游
+	printf '%slocation / {\n' "$ind"
+	printf '%s    default_type text/plain;\n' "$ind"
+	printf '%s    return 404 "emby-rp path gateway: append a configured path (e.g. /emby/).\\n";\n' "$ind"
+	printf '%s}\n' "$ind"
+}
+
 nginx_route_body() {
 	local ind="$1" mapvar="$2"
-	if [[ "$SITE_MODE" == "split" ]]; then
+	if [[ "$SITE_MODE" == "path" ]]; then
+		nginx_route_body_path "$ind" "$mapvar" "$SITE_NAME"
+	elif [[ "$SITE_MODE" == "split" ]]; then
 		printf '%slocation = %s {\n' "$ind" "$SITE_PREFIX"
 		printf '%s    return 308 %s/;\n' "$ind" "$SITE_PREFIX"
 		printf '%s}\n\n' "$ind"
@@ -1066,18 +1247,22 @@ cmd_add() {
 		if [[ $yes -eq 0 ]]; then
 			printf '  1) 独立反代     %s域名根路径就是 Emby（反代别人的 Emby / 推流域名选这个）%s\n' "$C_D" "$C_0" >&2
 			printf '  2) 前后端分离   %s根路径给前端，/前缀 回源 Emby 后端%s\n' "$C_D" "$C_0" >&2
+			printf '  3) 路径网关     %s一个域名多条路径，每条反代不同 Emby（播放器需支持填路径）%s\n' "$C_D" "$C_0" >&2
 			pick="$(ask "选择模式" "1")"
 			case "$pick" in
 				1|[Ss]tandalone|s|S) mode="standalone" ;;
 				2|[Ss]plit) mode="split" ;;
+				3|[Pp]ath) mode="path" ;;
 				*) die "无效选项：$pick" ;;
 			esac
 		fi
 	fi
-	case "$mode" in standalone|split) ;; *) die "--mode 只能是 standalone 或 split" ;; esac
+	case "$mode" in standalone|split|path) ;; *) die "--mode 只能是 standalone / split / path" ;; esac
 
 	# ---------- 前缀与前端 ----------
-	if [[ "$mode" == "split" ]]; then
+	if [[ "$mode" == "path" ]]; then
+		prefix="/"; frontend=""
+	elif [[ "$mode" == "split" ]]; then
 		[[ -n "$prefix" ]] || prefix="/emby"
 		prefix="$(normalize_prefix "$prefix")"
 		validate_prefix "$prefix"
@@ -1102,16 +1287,21 @@ cmd_add() {
 	fi
 
 	# ---------- 源站 ----------
-	if [[ -z "$upstream" ]]; then
-		if [[ $yes -eq 1 ]]; then
-			upstream="http://127.0.0.1:8096"
-		else
-			upstream="$(ask "Emby 后端地址" "http://127.0.0.1:8096")"
+	if [[ "$mode" == "path" ]]; then
+		# 网关本身不绑定上游；每条路径的源站由 `route add` 单独指定
+		upstream=""
+	else
+		if [[ -z "$upstream" ]]; then
+			if [[ $yes -eq 1 ]]; then
+				upstream="http://127.0.0.1:8096"
+			else
+				upstream="$(ask "Emby 后端地址" "http://127.0.0.1:8096")"
+			fi
 		fi
+		upstream="$(strip_trailing_slash "$upstream")"
+		upstream="$(normalize_upstream "$upstream")"
+		validate_upstream "$upstream"
 	fi
-	upstream="$(strip_trailing_slash "$upstream")"
-	upstream="$(normalize_upstream "$upstream")"
-	validate_upstream "$upstream"
 
 	# ---------- TLS ----------
 	if [[ -z "$tls" ]]; then
@@ -1227,6 +1417,12 @@ cmd_add() {
 	fi
 	save_site
 
+	# path 网关：初始化空路由表（--force 重建时先清掉旧的）
+	if [[ "$mode" == "path" ]]; then
+		mkdir -p "$ROUTES_DIR"
+		: > "$(routes_file "$name")"
+	fi
+
 	# ---------- 证书 ----------
 	if [[ "$tls" == "auto" && "$engine" == "nginx" ]]; then
 		if ! cert_obtain_nginx "$email"; then
@@ -1252,8 +1448,15 @@ cmd_add() {
 	hr
 	ok "站点 $name 创建完成"
 	printf '   访问地址   %s\n' "$(site_public_base)"
-	printf '   上游       %s\n' "$upstream"
-	if [[ "$mode" == "split" ]]; then
+	printf '   上游       %s\n' "$([[ "$mode" == "path" ]] && printf '(按路径分别指定)' || printf '%s' "$upstream")"
+	if [[ "$mode" == "path" ]]; then
+		printf '   模式       路径网关（零路由，需继续用 route add 添加）\n'
+		printf '\n%s下一步：添加路径%s\n' "$C_B" "$C_0"
+		printf '   %s route add -d %s -p /emby -u https://emby.example.com -y\n' "$CMD_NAME" "$domain"
+		printf '   %s route add -d %s -p /zz -u https://zz.example.com -y\n' "$CMD_NAME" "$domain"
+		printf '   %s route list -d %s\n' "$CMD_NAME" "$domain"
+		printf '   %s播放器要填「路径」字段、且会自己带前缀（如 SenPlayer），官方 Emby App 不适用。%s\n' "$C_D" "$C_0"
+	elif [[ "$mode" == "split" ]]; then
 		printf '   前缀       %s (%s)\n' "$prefix" "$([[ "$strip" == "1" ]] && printf 'strip 剥离' || printf 'keep 保留')"
 		printf '   前端       %s\n' "$frontend"
 		printf '\n'
@@ -1290,9 +1493,12 @@ cmd_list() {
 	while read -r n; do
 		[[ -n "$n" ]] || continue
 		load_site "$n" || continue
+		local prefix_disp
+		if [[ "$SITE_MODE" == "split" ]]; then prefix_disp="$SITE_PREFIX"
+		elif [[ "$SITE_MODE" == "path" ]]; then prefix_disp="$([[ $(route_count "$SITE_NAME") -gt 0 ]] && printf '%s条路由' "$(route_count "$SITE_NAME")" || printf '空')"
+		else prefix_disp="/"; fi
 		printf '%-12s %-30s %-6s %-11s %-10s %s\n' \
-			"$SITE_NAME" "$SITE_DOMAIN" "$SITE_ENGINE" "$SITE_MODE" \
-			"$([[ "$SITE_MODE" == "split" ]] && printf '%s' "$SITE_PREFIX" || printf '/') " "$SITE_TLS"
+			"$SITE_NAME" "$SITE_DOMAIN" "$SITE_ENGINE" "$SITE_MODE" "$prefix_disp" "$SITE_TLS"
 	done <<< "$names"
 	hr
 	printf '%s共 %s 个站点%s\n' "$C_D" "$(site_count)" "$C_0"
@@ -1318,7 +1524,18 @@ cmd_status() {
 	printf '  模式        %s\n' "$SITE_MODE"
 	[[ "$SITE_MODE" == "split" ]] && printf '  前缀        %s (%s)\n' "$SITE_PREFIX" "$([[ "$SITE_STRIP" == "1" ]] && printf strip || printf keep)"
 	[[ "$SITE_MODE" == "split" ]] && printf '  前端        %s\n' "$SITE_FRONTEND"
-	printf '  源站        %s\n' "$SITE_UPSTREAM"
+	if [[ "$SITE_MODE" == "path" ]]; then
+		printf '  路由数      %s\n' "$(route_count "$SITE_NAME")"
+		local line
+		while IFS= read -r line; do
+			[[ -z "$line" || "$line" == \#* ]] && continue
+			IFS='|' read -r R_PATH R_UPSTREAM R_STRIP R_INSECURE R_REWRITES R_HOST_MODE R_HOST_VALUE R_CF <<< "$line"
+			printf '    %-12s -> %s\n' "$R_PATH" "$R_UPSTREAM"
+		done < <(cat "$(routes_file "$SITE_NAME")" 2>/dev/null)
+		printf '  提示        用 %s route list -d %s 管理路径\n' "$CMD_NAME" "$SITE_DOMAIN"
+	else
+		printf '  源站        %s\n' "$SITE_UPSTREAM"
+	fi
 	printf '  TLS         %s\n' "$SITE_TLS"
 	printf '  证书到期    %s\n' "$(cert_expiry_of "$cpath")"
 	printf '  监听        %s / %s\n' "$SITE_HTTP_PORT" "$SITE_HTTPS_PORT"
@@ -1340,6 +1557,243 @@ cmd_status() {
 }
 
 # =============================================================================
+#  route（path 网关模式）
+# =============================================================================
+# 按域名找到 path 网关站点名；找不到或不是 path 模式则报错
+find_gateway_by_domain() {
+	local want="$1" n
+	[[ -n "$want" ]] || die "缺少 -d <域名>（网关的主域名）"
+	for n in $(list_site_names); do
+		load_site "$n" || continue
+		if [[ "$SITE_DOMAIN" == "$want" && "$SITE_MODE" == "path" ]]; then
+			printf '%s' "$n"; return 0
+		fi
+	done
+	return 1
+}
+
+route_gateway_site() {
+	local domain="$1" gw
+	gw="$(find_gateway_by_domain "$domain")" || die "找不到域名 $domain 的 path 网关。先用 ${CMD_NAME} add -d $domain -m path -y 创建网关。"
+	load_site "$gw" || die "读取网关 $gw 失败"
+	printf '%s' "$gw"
+}
+
+cmd_route_add() {
+	need_root "route add"
+	local domain="" path="" upstream="" strip="-1" insecure="0" rewrites=""
+	local host_mode="" host_value="" cf="0" yes=0 force=0
+	local a
+	while [[ $# -gt 0 ]]; do
+		case "$1" in
+			-d|--domain|-p|--path|-u|--upstream|-R|--rewrite|--host-mode|--upstream-host)
+				[[ $# -ge 2 ]] || die "选项 $1 缺少参数值" ;;
+		esac
+		case "$1" in
+			-d|--domain)   domain="${2:-}"; shift 2 ;;
+			-p|--path)     path="${2:-}"; shift 2 ;;
+			-u|--upstream) upstream="${2:-}"; shift 2 ;;
+			--strip)       strip="1"; shift ;;
+			--keep)        strip="0"; shift ;;
+			--upstream-insecure) insecure="1"; shift ;;
+			--cf)          cf="1"; shift ;;
+			--host-mode)   host_mode="${2:-}"; shift 2 ;;
+			--upstream-host) host_mode="value"; host_value="${2:-}"; shift 2 ;;
+			-R|--rewrite)
+				local rv="${2:-}" rn="${3:-}"
+				if [[ "$rn" != "" && "$rn" != -* ]]; then rv="$rv=>$rn"; shift 3; else shift 2; fi
+				rewrites="${rewrites:+$rewrites }$rv" ;;
+			--force) force=1; shift ;;
+			-y|--yes) yes=1; shift ;;
+			-h|--help) usage_route; return 0 ;;
+			*) die "route add 未知参数：$1" ;;
+		esac
+	done
+
+	local gw; gw="$(route_gateway_site "$domain")"
+	[[ -n "$gw" ]] || return 1
+
+	# 路径：path 模式默认 strip（播放器自己带前缀）
+	[[ -n "$path" ]] || die "缺少 -p <路径>，如 -p /emby"
+	path="$(normalize_route_path "$path")"
+	validate_route_path "$path"
+	if [[ "$strip" == "-1" ]]; then strip="1"; fi
+	check_route_overlap "$gw" "$path"
+
+	# 上游
+	[[ -n "$upstream" ]] || die "缺少 -u <上游 URL>"
+	upstream="$(strip_trailing_slash "$upstream")"
+	upstream="$(normalize_upstream "$upstream")"
+	validate_upstream "$upstream"
+
+	# 自签自动识别
+	if [[ "$upstream" == https://* && "$insecure" == "0" ]]; then
+		if ! curl -sS -o /dev/null --max-time 6 "$upstream" 2>/dev/null; then
+			if curl -sk -o /dev/null --max-time 6 "$upstream" 2>/dev/null; then
+				warn "源站证书不被信任（自签），已自动开启 --upstream-insecure"
+				insecure="1"
+			fi
+		fi
+	fi
+
+	# rewrite 校验（仅 nginx 网关；Caddy 的 sub_filter 不支持）
+	if [[ -n "$rewrites" ]]; then
+		if [[ "$SITE_ENGINE" != "nginx" ]]; then
+			die "--rewrite 依赖 nginx 的 sub_filter，当前网关引擎是 $SITE_ENGINE。"
+		fi
+		local rk rf rt
+		local normalized=""
+		for rk in $rewrites; do
+			if [[ "$rk" == *"=>"* ]]; then rf="${rk%%=>*}"; rt="${rk#*=>}"; else rf="$rk"; rt="$domain"; fi
+			valid_rewrite_token "$rf" || die "--rewrite 旧域名含非法字符：$rf"
+			valid_rewrite_token "$rt" || die "--rewrite 新域名含非法字符：$rt"
+			normalized="${normalized:+$normalized }$rf=>$rt"
+		done
+		rewrites="$normalized"
+	fi
+
+	[[ -z "$host_mode" ]] && host_mode="upstream"
+	case "$host_mode" in upstream|client|upstream-port|value) ;; *) die "--host-mode 只能是 upstream/client/upstream-port/value" ;; esac
+	if [[ "$host_mode" == "value" ]]; then
+		[[ -n "$host_value" ]] || die "--upstream-host 需要一个 Host 值"
+		valid_host_value "$host_value" || die "--upstream-host 只允许字母数字. _ - ~：$host_value"
+	fi
+
+	append_route "$gw" "$path" "$upstream" "$strip" "$insecure" "$rewrites" "$host_mode" "$host_value" "$cf"
+	if ! site_apply; then
+		delete_route "$gw" "$path" >/dev/null 2>&1 || true
+		die "路由未生效，已回滚。"
+	fi
+	self_install quiet
+	hr
+	ok "路由已添加：$path -> $upstream"
+	printf '   访问地址   %s%s/\n' "$(site_public_base)" "$path"
+	printf '   前缀处理   %s\n' "$([[ "$strip" == "1" ]] && printf 'strip 剥离（播放器自己带路径）' || printf 'keep 保留')"
+	info "自检：${CMD_NAME} route check -d $domain -p $path"
+}
+
+cmd_route_remove() {
+	need_root "route remove"
+	local domain="" path="" yes=0 a
+	while [[ $# -gt 0 ]]; do
+		case "$1" in
+			-d|--domain|-p|--path) [[ $# -ge 2 ]] || die "选项 $1 缺少参数值" ;;
+		esac
+		case "$1" in
+			-d|--domain) domain="${2:-}"; shift 2 ;;
+			-p|--path)   path="${2:-}"; shift 2 ;;
+			-y|--yes) yes=1; shift ;;
+			-h|--help) usage_route; return 0 ;;
+			*) die "route remove 未知参数：$1" ;;
+		esac
+	done
+	local gw; gw="$(route_gateway_site "$domain")"
+	[[ -n "$gw" ]] || return 1
+	[[ -n "$path" ]] || die "缺少 -p <路径>"
+	path="$(normalize_route_path "$path")"
+	find_route "$gw" "$path" || die "路径 $path 不存在（route list -d $domain 查看）"
+	[[ $yes -eq 1 ]] || { confirm "删除路径 $path（-> $R_UPSTREAM）？" n || { info "已取消。"; return 0; }; }
+	delete_route "$gw" "$path" || die "删除路由失败"
+	site_apply || warn "配置重载失败，请手动检查"
+	ok "已删除路径：$path"
+}
+
+cmd_route_list() {
+	local domain="" a
+	while [[ $# -gt 0 ]]; do
+		case "$1" in
+			-d|--domain) domain="${2:-}"; shift 2 ;;
+			-h|--help) usage_route; return 0 ;;
+			*) die "route list 未知参数：$1" ;;
+		esac
+	done
+	local gw; gw="$(route_gateway_site "$domain")"
+	[[ -n "$gw" ]] || return 1
+	local f; f="$(routes_file "$gw")"
+	hr
+	printf '%s路径网关：%s  (%s)%s\n' "$C_B" "$SITE_DOMAIN" "$(engine_running "$SITE_ENGINE" && printf running || printf stopped)" "$C_0"
+	printf '%s访问根：%s%s\n' "$C_D" "$(site_public_base)" "$C_0"
+	hr
+	if [[ ! -f "$f" || "$(route_count "$gw")" -eq 0 ]]; then
+		info "还没有路由。用 ${CMD_NAME} route add -d $domain -p /路径 -u 上游 添加。"
+		hr
+		return 0
+	fi
+	printf '%-14s %-6s %-40s %s\n' "PATH" "STRIP" "UPSTREAM" "REWRITE"
+	local line
+	while IFS= read -r line || [[ -n "$line" ]]; do
+		[[ -z "$line" || "$line" == \#* ]] && continue
+		IFS='|' read -r R_PATH R_UPSTREAM R_STRIP R_INSECURE R_REWRITES R_HOST_MODE R_HOST_VALUE R_CF <<< "$line"
+		printf '%-14s %-6s %-40s %s\n' "$R_PATH" "$([[ "$R_STRIP" == "1" ]] && printf strip || printf keep)" \
+			"$R_UPSTREAM" "${R_REWRITES:-—}"
+	done < "$f"
+	hr
+	printf '%s共 %s 条路由%s\n' "$C_D" "$(route_count "$gw")" "$C_0"
+}
+
+# 单条路由自检
+cmd_route_check() {
+	need_root "route check"
+	local domain="" path="" a
+	while [[ $# -gt 0 ]]; do
+		case "$1" in
+			-d|--domain|-p|--path) [[ $# -ge 2 ]] || die "选项 $1 缺少参数值" ;;
+		esac
+		case "$1" in
+			-d|--domain) domain="${2:-}"; shift 2 ;;
+			-p|--path)   path="${2:-}"; shift 2 ;;
+			-h|--help) usage_route; return 0 ;;
+			*) die "route check 未知参数：$1" ;;
+		esac
+	done
+	local gw; gw="$(route_gateway_site "$domain")"
+	[[ -n "$gw" ]] || return 1
+	local base scheme port
+	base="$(site_public_base)"; scheme="http"; port="$SITE_HTTP_PORT"
+	if [[ "$SITE_TLS" != "none" ]]; then scheme="https"; port="$SITE_HTTPS_PORT"; fi
+
+	local targets=()
+	if [[ -n "$path" ]]; then
+		path="$(normalize_route_path "$path")"
+		find_route "$gw" "$path" || die "路径 $path 不存在"
+		targets+=("$path")
+	else
+		while read -r p; do [[ -n "$p" ]] && targets+=("$p"); done < <(list_routes "$gw")
+	fi
+	[[ ${#targets[@]} -gt 0 ]] || die "网关 $domain 还没有路由"
+
+	local p up
+	hr
+	printf '%s路由自检：%s%s\n' "$C_B" "$domain" "$C_0"
+	hr
+	if engine_running "$SITE_ENGINE"; then ok "1. $SITE_ENGINE 运行中"; else err "1. $SITE_ENGINE 未运行"; fi
+	local i=2 c
+	for p in "${targets[@]}"; do
+		find_route "$gw" "$p" || continue
+		up="${R_UPSTREAM%/}/System/Info/Public"
+		c="$(_http_code "$up")"
+		case "$c" in 2*) ok "$i. 源站可达 ($c)  $p -> $R_UPSTREAM" ;; *) warn "$i. 源站 $c  $p -> $R_UPSTREAM" ;; esac
+		i=$((i+1))
+		c="$(_http_code --resolve "${SITE_DOMAIN}:${port}:127.0.0.1" "${base}${p}/System/Info/Public")"
+		case "$c" in 2*) ok "$i. 业务路径 $c  ${base}${p}/" ;; *) warn "$i. 业务路径 $c  ${base}${p}/" ;; esac
+		i=$((i+1))
+	done
+	hr
+}
+
+cmd_route() {
+	local sub="${1:-}"; [[ $# -gt 0 ]] && shift
+	case "$sub" in
+		add)   cmd_route_add "$@" ;;
+		remove|rm|del) cmd_route_remove "$@" ;;
+		list|ls)       cmd_route_list "$@" ;;
+		check|test)    cmd_route_check "$@" ;;
+		-h|--help|"")  usage_route ;;
+		*) die "未知 route 子命令：$sub（${CMD_NAME} route --help）" ;;
+	esac
+}
+
+# =============================================================================
 #  check
 # =============================================================================
 _http_code() {
@@ -1354,6 +1808,12 @@ cmd_check() {
 	local name="${1:-}"
 	[[ -n "$name" ]] || name="$(pick_site)"
 	load_site "$name" || die "站点不存在：$name"
+
+	# path 网关的业务路径由 route check 逐条检查，这里只做引擎/健康探针/证书
+	if [[ "$SITE_MODE" == "path" ]]; then
+		cmd_route_check -d "$SITE_DOMAIN"
+		return $?
+	fi
 
 	local base scheme port path
 	base="$(site_public_base)"
@@ -1413,7 +1873,11 @@ cmd_check() {
 	fi
 
 	hr
-	[[ "$SITE_MODE" == "split" ]] && info "前端应为 ${base}/ ，接口为 ${base}${path}/"
+	if [[ "$SITE_MODE" == "path" ]]; then
+		info "路径网关请逐路由自检：${CMD_NAME} route check -d ${SITE_DOMAIN}"
+	elif [[ "$SITE_MODE" == "split" ]]; then
+		info "前端应为 ${base}/ ，接口为 ${base}${path}/"
+	fi
 	return 0
 }
 
@@ -1469,6 +1933,8 @@ site_teardown() {
 	rm -f "$NGINX_LOG_DIR/emby-rp-${n}.log" "$NGINX_LOG_DIR/emby-rp-${n}.error.log"
 	rm -f "$CADDY_LOG_DIR/emby-rp-${n}.log" "$CADDY_LOG_DIR/emby-rp-${n}".log.*
 	rm -f "$SITES_DIR/${n}.conf"
+	# path 网关：路由表随站点一起拆除（--force 重建会初始化空表）
+	rm -f "$(routes_file "$n")"
 	return 0
 }
 
@@ -1487,6 +1953,7 @@ cmd_remove() {
 	rm -f "$NGINX_LOG_DIR/emby-rp-${SITE_NAME}.log" "$NGINX_LOG_DIR/emby-rp-${SITE_NAME}.error.log"
 	rm -f "$CADDY_LOG_DIR/emby-rp-${SITE_NAME}.log"
 	rm -f "$SITES_DIR/${SITE_NAME}.conf"
+	rm -f "$(routes_file "$SITE_NAME")"
 	ok "已删除站点配置"
 
 	if [[ "$SITE_ENGINE" == "caddy" ]]; then
@@ -1709,11 +2176,11 @@ cmd_uninstall() {
 		done
 	fi
 
-	# 4) 目录与二进制
+	# 4) 目录与二进制（ROUTES_DIR 在 CONF_DIR 下，一并删除）
 	rm -rf "$CONF_DIR" "$ACME_WEBROOT"
 	rm -f "$BIN_PATH"
 	if [[ -L "$ALIAS_PATH" && "$(readlink "$ALIAS_PATH" 2>/dev/null)" == "$BIN_PATH" ]]; then rm -f "$ALIAS_PATH"; fi
-	ok "已删除 $CONF_DIR / $ACME_WEBROOT / $BIN_PATH / $ALIAS_PATH"
+	ok "已删除 $CONF_DIR（含路由表）/ $ACME_WEBROOT / $BIN_PATH / $ALIAS_PATH"
 
 	# 5) 重载引擎
 	if engine_running caddy; then systemctl reload caddy >/dev/null 2>&1 || true; fi
@@ -1782,6 +2249,37 @@ cmd_uninstall() {
 # =============================================================================
 #  usage / menu / main
 # =============================================================================
+usage_route() {
+	cat <<EOF
+${CMD_NAME} route — 路径网关（一个域名挂多条路径，各反代不同 Emby）
+
+用法：
+  ${CMD_NAME} route add    -d <域名> -p <路径> -u <上游> [选项]
+  ${CMD_NAME} route remove -d <域名> -p <路径> [-y]
+  ${CMD_NAME} route list   -d <域名>
+  ${CMD_NAME} route check  -d <域名> [-p <路径>]
+
+add 选项：
+  -d, --domain <域名>       网关主域名（必填）
+  -p, --path <路径>         对外路径，如 /emby /zz（必填）
+  -u, --upstream <URL>      这条路径的上游 Emby（必填）
+      --strip / --keep      回源时剥离/保留前缀，默认 strip（播放器自己带路径）
+      --upstream-insecure   上游自签证书时跳过校验（自动检测）
+  -R, --rewrite <from=>to>  替换响应体域名（仅 nginx，可重复；带端口与路径）
+      --host-mode <模式>    upstream|client|upstream-port
+      --upstream-host <host> 传给上游的 Host 头
+      --cf                  从 Cf-Connecting-IP 取真实 IP
+      --force               已有同名路径时覆盖
+  -y, --yes                 跳过确认
+
+说明：
+  先建网关：${CMD_NAME} add -d gw.example.com -m path -e nginx --https-port 8443 -y
+  再加路径：${CMD_NAME} route add -d gw.example.com -p /zz -u https://emby.example.com -y
+  播放器（如 SenPlayer）服务器地址填：主机=gw.example.com、路径=/zz、端口=8443。
+  官方 Emby Web/App 不会自动带路径，不适用此模式。
+EOF
+}
+
 usage() {
 	cat <<EOF
 ${CMD_NAME} ${VERSION} — Emby / Jellyfin 反向代理管理器
@@ -1795,16 +2293,19 @@ ${CMD_NAME} ${VERSION} — Emby / Jellyfin 反向代理管理器
   status     查看站点详情        $ ${CMD_NAME} status [name]
   check      连通性 / 证书自检    $ ${CMD_NAME} check [name]
   logs       看日志（-f 跟踪）    $ ${CMD_NAME} logs [name] [-f]
+  route      路径网关管理（add/remove/list/check）$ ${CMD_NAME} route --help
   remove     删除站点            $ ${CMD_NAME} remove <name>
   uninstall  彻底卸载（含残留自检）  $ ${CMD_NAME} uninstall [--all] [-y]
                                  --all 连证书、引擎包、引擎数据目录一起清（最干净）
   menu       交互菜单（直接执行 ${CMD_NAME} / ${ALIAS_NAME} 无参数也是这个）
-             菜单里的 7) 是彻底卸载，等同 uninstall --all
+             菜单里的 8) 是彻底卸载，等同 uninstall --all；7) 是路径网关管理
 
 add 选项：
   -d, --domain <域名>            主域名（必填）
   -e, --engine caddy|nginx       默认 caddy
-  -m, --mode standalone|split    默认 standalone
+  -m, --mode standalone|split|path
+                                 standalone=独立 / split=前后端分离 / path=路径网关
+                                 默认 standalone
   -p, --prefix </emby>           split 模式对外前缀，默认 /emby
       --keep / --strip           split 模式是否保留前缀，默认 keep
   -F, --frontend <dir:/path|URL> split 模式的前端位置
@@ -1842,6 +2343,12 @@ examples:
   ${CMD_NAME} add -d emby.example.com -e nginx -m split \\
       -F http://127.0.0.1:8080 -u https://10.0.0.5:8920 --upstream-insecure -y
 
+  # 路径网关：一个域名挂多条路径，各反代不同 Emby（只需一条 A 记录）
+  ${CMD_NAME} add -d gw.example.com -m path -e nginx --https-port 8443 -y
+  ${CMD_NAME} route add -d gw.example.com -p /zz -u https://emby-a.example.com -y
+  ${CMD_NAME} route add -d gw.example.com -p /myg -u https://emby-b.example.com -y
+  ${CMD_NAME} route list -d gw.example.com
+
 split 模式下默认 keep（不剥前缀），需要把 Emby 的 Base URL 设成前缀本身：
   Emby:     设置 → 高级 → 主机(Base URL) = /emby
   Jellyfin: 控制台 → 网络 → Base URL   = /emby
@@ -1860,6 +2367,47 @@ split 模式下默认 keep（不剥前缀），需要把 Emby 的 Base URL 设�
 EOF
 }
 
+route_menu() {
+	local gw_domain=""
+	# 若只有一个 path 网关站点，直接锁定它，省得每次输域名
+	local path_gws=() n
+	while read -r n; do
+		[[ -n "$n" ]] || continue
+		load_site "$n" || continue
+		[[ "$SITE_MODE" == "path" ]] && path_gws+=("$SITE_DOMAIN")
+	done < <(list_site_names)
+	if [[ ${#path_gws[@]} -eq 1 ]]; then
+		gw_domain="${path_gws[0]}"
+	elif [[ ${#path_gws[@]} -eq 0 ]]; then
+		die "还没有路径网关。先用菜单 1) 新建站点、模式选 3) 路径网关。"
+	fi
+
+	while true; do
+		printf '\n'
+		hr
+		printf '%s 路径网关管理%s  %s\n' "$C_B" "$C_0" "$([[ -n "$gw_domain" ]] && printf '网关：%s' "$gw_domain" || printf '多网关，请每次指定域名')"
+		hr
+		printf '  1) 列出所有路径\n'
+		printf '  2) 添加路径\n'
+		printf '  3) 删除路径\n'
+		printf '  4) 路由自检\n'
+		printf '  0) 返回\n'
+		hr
+		local c; c="$(ask "选择")"
+		case "$c" in
+			1) [[ -n "$gw_domain" ]] && cmd_route_list -d "$gw_domain" || { local d; d="$(ask '网关域名')"; cmd_route_list -d "$d"; } ;;
+			2) local d; [[ -n "$gw_domain" ]] && d="$gw_domain" || d="$(ask '网关域名')"
+			   local p u; p="$(ask '路径，如 /zz')"; u="$(ask '上游 URL，如 https://emby.example.com')"
+			   cmd_route_add -d "$d" -p "$p" -u "$u" ;;
+			3) local d; [[ -n "$gw_domain" ]] && d="$gw_domain" || d="$(ask '网关域名')"
+			   local p; p="$(ask '要删除的路径')"; cmd_route_remove -d "$d" -p "$p" ;;
+			4) [[ -n "$gw_domain" ]] && cmd_route_check -d "$gw_domain" || { local d; d="$(ask '网关域名')"; cmd_route_check -d "$d"; } ;;
+			0|q|Q|'') return 0 ;;
+			*) warn "无效选项：$c" ;;
+		esac
+	done
+}
+
 menu() {
 	while true; do
 		printf '\n'
@@ -1872,7 +2420,8 @@ menu() {
 		printf '  4) 连通性自检\n'
 		printf '  5) 查看日志\n'
 		printf '  6) 删除站点\n'
-		printf '  7) 彻底卸载（证书/引擎包/数据目录全清）\n'
+		printf '  7) 路径网关管理（route）\n'
+		printf '  8) 彻底卸载（证书/引擎包/数据目录全清）\n'
 		printf '  0) 退出\n'
 		hr
 		local c; c="$(ask "选择")"
@@ -1883,7 +2432,8 @@ menu() {
 			4) cmd_check ;;
 			5) cmd_logs ;;
 			6) cmd_remove ;;
-			7) cmd_uninstall --all; return 0 ;;
+			7) route_menu ;;
+			8) cmd_uninstall --all; return 0 ;;
 			0|q|Q) return 0 ;;
 			'') return 0 ;;
 			*) warn "无效选项：$c" ;;
@@ -1909,6 +2459,7 @@ main() {
 		status|info)      cmd_status "$@" ;;
 		check|test)       cmd_check "$@" ;;
 		logs|log)         cmd_logs "$@" ;;
+		route)            cmd_route "$@" ;;
 		remove|rm|del)    cmd_remove "$@" ;;
 		uninstall|purge)  cmd_uninstall "$@" ;;
 		menu)             menu ;;
