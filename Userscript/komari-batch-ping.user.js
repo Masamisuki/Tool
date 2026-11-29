@@ -1,10 +1,10 @@
 // ==UserScript==
 // @name         Komari 探针批量添加延迟监测（省级节点可选 · IPv4/IPv6）
 // @namespace    http://tampermonkey.net/
-// @version      1.7
-// @description  在 Komari 后台延迟检测页面添加批量导入面板，IPv4 任务关联全部服务器，IPv6/双栈任务不关联服务器，均默认开启
+// @version      1.8
+// @description  仅在 Komari 后台 /admin/ping 延迟监测页面显示批量导入面板，IPv4 关联全部服务器，IPv6/双栈不关联，均默认开启
 // @author       Assistant
-// @match        *://*/admin*
+// @match        *://*/admin/ping*
 // @grant        none
 // ==/UserScript==
 
@@ -44,9 +44,24 @@
     }));
     const PROTO_MAP = new Map(PROTOCOLS.map(p => [p.key, p]));
 
+    // 只在 Komari 后台「监控 → 延迟监测」(/admin/ping) 页面显示
+    function isPingPage() {
+        const paths = [location.pathname, location.hash.replace(/^#/, '')];
+        return paths.some(p => /(^|\/)admin\/ping\/?$/.test(p.split('?')[0]));
+    }
+
     function injectUI() {
-        if (document.getElementById('komari-batch-ping-btn')) return;
-        if (!location.href.includes('ping') && !document.body.innerText.includes('延迟')) return;
+        const existing = document.getElementById('komari-batch-ping-btn');
+
+        // 离开延迟监测页面时，移除按钮和面板（适配后台单页应用导航）
+        if (!isPingPage()) {
+            if (existing) existing.remove();
+            const modal = document.getElementById('komari-batch-modal');
+            if (modal) modal.remove();
+            return;
+        }
+
+        if (existing) return;
 
         const btn = document.createElement('button');
         btn.id = 'komari-batch-ping-btn';
