@@ -2291,7 +2291,7 @@ banner() {
     printf '  %s✔%s %s 命令已安装，任何地方输入 %s%s%s 即可打开本菜单\n' \
       "$GREEN" "$NC" "$CMD_NAME" "$BOLD" "$CMD_NAME" "$NC"
   else
-    printf '  %s提示：选 18 安装 %s%s%s 命令，以后直接敲 %s%s%s 进菜单%s\n' \
+    printf '  %s提示：选 19 安装 %s%s%s 命令，以后直接敲 %s%s%s 进菜单%s\n' \
       "$DIM" "$BOLD" "$CMD_NAME" "$NC" "$BOLD" "$CMD_NAME" "$NC" "$NC"
   fi
   echo
@@ -2313,11 +2313,11 @@ menu() {
   printf '  %s%2s)%s  NodeQuality\n' "$CYAN$BOLD" "13" "$NC"
   printf '  %s%2s)%s  TcpQuality\n' "$CYAN$BOLD" "14" "$NC"
   printf '  %s%2s)%s  iperf3 服务端\n' "$CYAN$BOLD" "15" "$NC"
-  printf '  %s%2s)%s  aria2 下载工具\n' "$CYAN$BOLD" "16" "$NC"
-  printf '  %s%2s)%s  查看系统状态汇总\n' "$CYAN$BOLD" "17" "$NC"
-  printf '  %s%2s)%s  安装/卸载 qc 快捷命令\n' "$CYAN$BOLD" "18" "$NC"
-  printf '  %s%2s)%s  %s重装系统 (DD)%s\n' "$CYAN$BOLD" "19" "$NC" "$RED" "$NC"
-  printf '  %s%2s)%s  Speedtest 测速\n' "$CYAN$BOLD" "20" "$NC"
+  printf '  %s%2s)%s  Speedtest 测速\n' "$CYAN$BOLD" "16" "$NC"
+  printf '  %s%2s)%s  aria2 下载工具\n' "$CYAN$BOLD" "17" "$NC"
+  printf '  %s%2s)%s  查看系统状态汇总\n' "$CYAN$BOLD" "18" "$NC"
+  printf '  %s%2s)%s  安装/卸载 qc 快捷命令\n' "$CYAN$BOLD" "19" "$NC"
+  printf '  %s%2s)%s  %s重装系统 (DD)%s\n' "$CYAN$BOLD" "20" "$NC" "$RED" "$NC"
   printf '  %s%2s)%s  %s退出%s\n' "$CYAN$BOLD" "0" "$NC" "$DIM" "$NC"
   hr
 }
@@ -2346,11 +2346,11 @@ main() {
       13) act_nodequality ;;
       14) act_tcpquality ;;
       15) act_iperf3 ;;
-      16) act_aria2 ;;
-      17) act_status ;;
-      18) act_qc_menu ;;
-      19) act_reinstall ;;
-      20) act_speedtest ;;
+      16) act_speedtest ;;
+      17) act_aria2 ;;
+      18) act_status ;;
+      19) act_qc_menu ;;
+      20) act_reinstall ;;
 
       0|q|Q|quit|exit) printf '\n  %s再见%s\n\n' "$CYAN" "$NC"; exit 0 ;;
       "") continue ;;
