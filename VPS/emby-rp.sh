@@ -1,21 +1,20 @@
 #!/usr/bin/env bash
 # =============================================================================
 #  emby-rp — Emby / Jellyfin 反向代理管理器
-#  单文件 · 无外部依赖 · 支持前后端分离反代与路径网关
+#  单文件 · 无外部依赖 · 路径网关（一个域名、多条路径、各反代不同 Emby）
 #  引擎：Caddy（自动 HTTPS） | Nginx（配合 certbot）
 #
 #  设计要点
-#   1. split 模式（默认）「不剥前缀」(keep)：源站 Emby 的 Base URL 设为 /emby，
-#      官方 Web UI / WebSocket / 图片 / HLS 全部自带前缀，不会出现半残状态。
-#      需要兼容 Base URL 留空的后端时用 --strip。
-#   2. /emby 前缀可以随便用。
-#   3. path 网关模式（v1.2.0）：一个域名挂多条路径，每条路径反代到不同 Emby。
+#   1. path 网关模式：一个域名挂多条路径，每条路径反代到不同 Emby。
 #      回源默认 strip 前缀——给「能填路径」的播放器用（SenPlayer / Infuse 等），
 #      播放器自己带前缀，源站看到的是干净路径。官方 Emby Web/App 不会带前缀，不适用。
-#   4. path 网关会重写 Location / Content-Location 响应头（v1.2.1）：源站绝对 URL
+#   2. 前后端分离场景（主站 + 独立推流域）用两条路径 + --rewrite 解决：
+#      主站路径反代主域名，推流路径反代推流域，rewrite 把响应里的推流域名
+#      替换成「网关域名:端口/推流路径」。
+#   3. path 网关会重写 Location / Content-Location 响应头（v1.2.1）：源站绝对 URL
 #      与根相对路径都补齐对外前缀，已带前缀的原样保留，避免 302 跳出路径前缀。
-#   5. v1.3.0 移除 standalone 独立反代模式，只保留 split 与 path。
-#   6. v1.3.1 修复 route 命令族的子 shell 变量丢失 bug：route_gateway_site 用命令
+#   4. v1.3.0 移除 standalone；v1.3.2 移除 split，只保留 path 一种模式。
+#   5. v1.3.1 修复 route 命令族的子 shell 变量丢失 bug：route_gateway_site 用命令
 #      替换调用导致 load_site 加载的 SITE_ENGINE/SITE_NAME 丢失，nginx 网关被误判为
 #      caddy；改用全局变量 GW_FOUND 在当前 shell 加载。
 #   6. 所有落地物登记在 /etc/emby-rp 下，uninstall 按清单清除并自检残留。
@@ -24,7 +23,7 @@
 set -uo pipefail
 
 CMD_NAME="emby-rp"
-VERSION="1.3.1"
+VERSION="1.3.2"
 
 CONF_DIR="/etc/emby-rp"
 SITES_DIR="$CONF_DIR/sites"
@@ -127,7 +126,7 @@ state_get() {
 
 # ---------- 站点元数据 ----------
 reset_site_vars() {
-	SITE_NAME=""; SITE_DOMAIN=""; SITE_ENGINE="caddy"; SITE_MODE="split"
+	SITE_NAME=""; SITE_DOMAIN=""; SITE_ENGINE="caddy"; SITE_MODE="path"
 	SITE_PREFIX="/emby"; SITE_STRIP=0
 	SITE_FRONTEND=""; SITE_UPSTREAM=""
 	SITE_TLS="auto"; SITE_CERT=""; SITE_KEY=""; SITE_EMAIL=""
@@ -522,11 +521,7 @@ SITE_HEAD_COMMENT() {
 	printf '# %s %s  ·  site: %s  ·  engine: %s  ·  mode: %s\n' \
 		"$CMD_NAME" "$VERSION" "$SITE_NAME" "$SITE_ENGINE" "$SITE_MODE"
 	printf '# domain:   %s\n' "$SITE_DOMAIN"
-	printf '# upstream: %s\n' "$SITE_UPSTREAM"
-	if [[ "$SITE_MODE" == "split" ]]; then
-		printf '# frontend: %s   prefix: %s  (%s)\n' "$SITE_FRONTEND" "$SITE_PREFIX" \
-			"$([[ "$SITE_STRIP" == "1" ]] && printf 'strip 前缀被剥离' || printf 'keep 前缀保留')"
-	fi
+	printf '# upstream: (按路径分别指定)\n'
 	printf '# tls:      %s\n' "$SITE_TLS"
 	[[ "$SITE_ENGINE" == "nginx" ]] && printf '# http2:    %s\n' "${SITE_HTTP2:-off}"
 	printf '# generated: %s\n' "$(date '+%F %T')"
@@ -591,27 +586,6 @@ caddy_proxy_block() {
 	printf '%s}\n' "$ind"
 }
 
-caddy_frontend_block() {
-	local ind="$1"
-	case "$SITE_FRONTEND" in
-		dir:*)
-			printf '%shandle {\n' "$ind"
-			printf '%s\troot * %s\n' "$ind" "${SITE_FRONTEND#dir:}"
-			printf '%s\ttry_files {path} /index.html\n' "$ind"
-			printf '%s\tfile_server\n' "$ind"
-			printf '%s}\n' "$ind"
-			;;
-		http://*|https://*)
-			printf '%shandle {\n' "$ind"
-			printf '%s\treverse_proxy %s {\n' "$ind" "$SITE_FRONTEND"
-			printf '%s\t\tflush_interval -1\n' "$ind"
-			printf '%s\t\theader_up Host {host}\n' "$ind"
-			printf '%s\t}\n' "$ind"
-			printf '%s}\n' "$ind"
-			;;
-	esac
-}
-
 render_caddy() {
 	local site_addr
 	if [[ "$SITE_TLS" == "none" ]]; then
@@ -648,20 +622,8 @@ render_caddy() {
 
 	if [[ "$SITE_MODE" == "path" ]]; then
 		caddy_route_body_path
-	elif [[ "$SITE_MODE" == "split" ]]; then
-		if [[ "$SITE_STRIP" == "1" ]]; then
-			printf '\t# API/WebSocket：前缀在回源前被剥离（源站 Base URL 必须留空）\n'
-			printf '\thandle_path %s/* {\n' "$SITE_PREFIX"
-		else
-			printf '\t# API/WebSocket：前缀原样回源（源站 Base URL 设为 %s）\n' "$SITE_PREFIX"
-			printf '\thandle %s/* {\n' "$SITE_PREFIX"
-		fi
-		caddy_proxy_block $'\t\t' "$SITE_UPSTREAM" "$SITE_PREFIX"
-		printf '\t}\n\n'
-		printf '\thandle %s {\n\t\tredir * %s/ 308\n\t}\n\n' "$SITE_PREFIX" "$SITE_PREFIX"
-		caddy_frontend_block $'\t'
 	else
-		die "未知站点模式：$SITE_MODE（仅支持 split / path）"
+		die "未知站点模式：$SITE_MODE（v1.3.2 起仅支持 path）"
 	fi
 	printf '}\n'
 }
@@ -806,25 +768,6 @@ nginx_proxy_common() {
 	return 0
 }
 
-nginx_frontend_body() {
-	local ind="$1" mapvar="$2"
-	case "$SITE_FRONTEND" in
-		dir:*)
-			printf '%slocation / {\n' "$ind"
-			printf '%s    root %s;\n' "$ind" "${SITE_FRONTEND#dir:}"
-			printf '%s    index index.html;\n' "$ind"
-			printf '%s    try_files $uri $uri/ /index.html;\n' "$ind"
-			printf '%s}\n' "$ind"
-			;;
-		http://*|https://*)
-			printf '%slocation / {\n' "$ind"
-			printf '%s    proxy_pass %s;\n' "$ind" "$SITE_FRONTEND"
-			nginx_proxy_common "${ind}    " "$mapvar" ""
-			printf '%s}\n' "$ind"
-			;;
-	esac
-}
-
 # path 网关模式：遍历路由表，为每条路由生成一个 location 块。
 # 每条路由临时覆盖 SITE_* 全局以复用 nginx_proxy_common 的 header / rewrite 逻辑。
 nginx_route_body_path() {
@@ -872,21 +815,8 @@ nginx_route_body() {
 	local ind="$1" mapvar="$2"
 	if [[ "$SITE_MODE" == "path" ]]; then
 		nginx_route_body_path "$ind" "$mapvar" "$SITE_NAME"
-	elif [[ "$SITE_MODE" == "split" ]]; then
-		printf '%slocation = %s {\n' "$ind" "$SITE_PREFIX"
-		printf '%s    return 308 %s/;\n' "$ind" "$SITE_PREFIX"
-		printf '%s}\n\n' "$ind"
-		printf '%slocation ^~ %s/ {\n' "$ind" "$SITE_PREFIX"
-		if [[ "$SITE_STRIP" == "1" ]]; then
-			printf '%s    proxy_pass %s/;\n' "$ind" "$SITE_UPSTREAM"
-		else
-			printf '%s    proxy_pass %s;\n' "$ind" "$SITE_UPSTREAM"
-		fi
-		nginx_proxy_common "${ind}    " "$mapvar" "$SITE_PREFIX"
-		printf '%s}\n\n' "$ind"
-		nginx_frontend_body "$ind" "$mapvar"
 	else
-		die "未知站点模式：$SITE_MODE（仅支持 split / path）"
+		die "未知站点模式：$SITE_MODE（v1.3.2 起仅支持 path）"
 	fi
 }
 
@@ -984,23 +914,6 @@ render_site() {
 # =============================================================================
 #  校验与落地
 # =============================================================================
-normalize_prefix() {
-	local p="${1:-/emby}"
-	[[ "$p" == /* ]] || p="/$p"
-	p="$(strip_trailing_slash "$p")"
-	[[ -z "$p" ]] && p="/"
-	printf '%s' "$p"
-}
-
-validate_prefix() {
-	local p="$1"
-	[[ "$p" == /* ]] || die "前缀必须以 / 开头：$p"
-	[[ "$p" =~ ^/[A-Za-z0-9._/-]*$ ]] || die "前缀只允许字母、数字和 . _ - / ：$p"
-	case "$p" in
-		/|"/.well-known"|/"_emby_rp_health") die "前缀 $p 与内置路径冲突，请换一个（例如 /emby）。" ;;
-	esac
-}
-
 validate_upstream() {
 	local u="$1"
 	[[ "$u" =~ ^https?://[^/[:space:]]+ ]] || die "源站格式不对：$u（例：https://stream-1.example.com 或 http://127.0.0.1:8096）"
@@ -1330,65 +1243,19 @@ cmd_add() {
 		die "--http2 on 仅支持 nginx（Caddy 渲染不使用该选项）；请改用 -e nginx 或 --http2 off"
 	fi
 
-	# ---------- 模式 ----------
-	if [[ -z "$mode" ]]; then
-		mode="split"
-		if [[ $yes -eq 0 ]]; then
-			printf '  1) 前后端分离   %s根路径给前端，/前缀 回源 Emby 后端（默认）%s\n' "$C_D" "$C_0" >&2
-			printf '  2) 路径网关     %s一个域名多条路径，每条反代不同 Emby（播放器需支持填路径）%s\n' "$C_D" "$C_0" >&2
-			pick="$(ask "选择模式" "1")"
-			case "$pick" in
-				1|[Ss]plit) mode="split" ;;
-				2|[Pp]ath) mode="path" ;;
-				*) die "无效选项：$pick" ;;
-			esac
-		fi
-	fi
-	case "$mode" in split|path) ;; *) die "--mode 只能是 split / path" ;; esac
-
-	# ---------- 前缀与前端 ----------
-	if [[ "$mode" == "path" ]]; then
-		prefix="/"; frontend=""
-	elif [[ "$mode" == "split" ]]; then
-		[[ -n "$prefix" ]] || prefix="/emby"
-		prefix="$(normalize_prefix "$prefix")"
-		validate_prefix "$prefix"
-
-		if [[ -z "$frontend" ]]; then
-			printf '  前端可以是目录（如 /var/www/emby-web）或 URL（如 http://127.0.0.1:8080）\n' >&2
-			if [[ $yes -eq 1 ]]; then
-				frontend="dir:${EMBY_RP_DEFAULT_WEBROOT:-/var/www/html}"
-			else
-				frontend="$(ask "前端位置" "dir:/var/www/html")"
-			fi
-		fi
-		case "$frontend" in
-			dir:*|http://*|https://*) : ;;
-			/*) frontend="dir:${frontend}" ;;
-			*) die "前端只能是目录或 http(s) URL：$frontend" ;;
+	# ---------- 模式（只支持 path 网关）----------
+	# 旧脚本的 split（前后端分离）/ standalone（独立反代）已移除。
+	# 传 -m path 明确、传 -m split/standalone 会明确报错并提示替代方案，其它值报无效。
+	if [[ -n "$mode" && "$mode" != "path" ]]; then
+		case "$mode" in
+			split|standalone) die "-m $mode 已移除（v1.3.2 起只支持 path 路径网关）。前后端分离请用两条 path + --rewrite。" ;;
+			*) die "--mode 只支持 path" ;;
 		esac
-	else
-		prefix="/"
-		frontend=""
-		strip="0"
 	fi
+	mode="path"
 
-	# ---------- 源站 ----------
-	if [[ "$mode" == "path" ]]; then
-		# 网关本身不绑定上游；每条路径的源站由 `route add` 单独指定
-		upstream=""
-	else
-		if [[ -z "$upstream" ]]; then
-			if [[ $yes -eq 1 ]]; then
-				upstream="http://127.0.0.1:8096"
-			else
-				upstream="$(ask "Emby 后端地址" "http://127.0.0.1:8096")"
-			fi
-		fi
-		upstream="$(strip_trailing_slash "$upstream")"
-		upstream="$(normalize_upstream "$upstream")"
-		validate_upstream "$upstream"
-	fi
+	# 网关本身不绑定上游；每条路径的源站由 `route add` 单独指定
+	prefix="/"; frontend=""; upstream=""
 
 	# ---------- TLS ----------
 	if [[ -z "$tls" ]]; then
@@ -1535,27 +1402,13 @@ cmd_add() {
 	hr
 	ok "站点 $name 创建完成"
 	printf '   访问地址   %s\n' "$(site_public_base)"
-	printf '   上游       %s\n' "$([[ "$mode" == "path" ]] && printf '(按路径分别指定)' || printf '%s' "$upstream")"
-	if [[ "$mode" == "path" ]]; then
-		printf '   模式       路径网关（零路由，需继续用 route add 添加）\n'
-		printf '\n%s下一步：添加路径%s\n' "$C_B" "$C_0"
-		printf '   %s route add -d %s -p /emby -u https://emby.example.com -y\n' "$CMD_NAME" "$domain"
-		printf '   %s route add -d %s -p /zz -u https://zz.example.com -y\n' "$CMD_NAME" "$domain"
-		printf '   %s route list -d %s\n' "$CMD_NAME" "$domain"
-		printf '   %s播放器要填「路径」字段、且会自己带前缀（如 SenPlayer），官方 Emby App 不适用。%s\n' "$C_D" "$C_0"
-	elif [[ "$mode" == "split" ]]; then
-		printf '   前缀       %s (%s)\n' "$prefix" "$([[ "$strip" == "1" ]] && printf 'strip 剥离' || printf 'keep 保留')"
-		printf '   前端       %s\n' "$frontend"
-		printf '\n'
-		if [[ "$strip" == "1" ]]; then
-			warn "strip 模式下请把源站 Emby 的 Base URL 留空，否则会双重前缀。"
-		else
-			printf '%s需在 Emby 设置%s\n' "$C_B" "$C_0"
-			printf '   Emby:     设置 → 高级 → 主机(Base URL) = %s\n' "$prefix"
-			printf '   Jellyfin: 控制台 → 网络 → Base URL = %s\n' "$prefix"
-			printf '   %s设完重启 Emby，官方 Web UI 会自动带着 %s 前缀工作。%s\n' "$C_D" "$prefix" "$C_0"
-		fi
-	fi
+	printf '   上游       (按路径分别指定)\n'
+	printf '   模式       路径网关（零路由，需继续用 route add 添加）\n'
+	printf '\n%s下一步：添加路径%s\n' "$C_B" "$C_0"
+	printf '   %s route add -d %s -p /zz -u https://emby.example.com -y\n' "$CMD_NAME" "$domain"
+	printf '   %s route add -d %s -p /推流路径 -u https://stream.example.com -y\n' "$CMD_NAME" "$domain"
+	printf '   %s route list -d %s\n' "$CMD_NAME" "$domain"
+	printf '   %s播放器要填「路径」字段、且会自己带前缀（如 SenPlayer），官方 Emby App 不适用。%s\n' "$C_D" "$C_0"
 	printf '\n'
 	self_install
 	info "自检：${CMD_NAME} check ${name}"
@@ -1579,9 +1432,7 @@ cmd_list() {
 		[[ -n "$n" ]] || continue
 		load_site "$n" || continue
 		local prefix_disp
-		if [[ "$SITE_MODE" == "split" ]]; then prefix_disp="$SITE_PREFIX"
-		elif [[ "$SITE_MODE" == "path" ]]; then prefix_disp="$([[ $(route_count "$SITE_NAME") -gt 0 ]] && printf '%s条路由' "$(route_count "$SITE_NAME")" || printf '空')"
-		else prefix_disp="/"; fi
+		prefix_disp="$([[ $(route_count "$SITE_NAME") -gt 0 ]] && printf '%s条路由' "$(route_count "$SITE_NAME")" || printf '空')"
 		printf '%-12s %-30s %-6s %-11s %-10s %s\n' \
 			"$SITE_NAME" "$SITE_DOMAIN" "$SITE_ENGINE" "$SITE_MODE" "$prefix_disp" "$SITE_TLS"
 	done <<< "$names"
@@ -1606,21 +1457,15 @@ cmd_status() {
 	hr
 	printf '  引擎        %s\n' "$SITE_ENGINE"
 	printf '  运行状态    %s\n' "$(engine_running "$SITE_ENGINE" && printf 'running' || printf 'stopped')"
-	printf '  模式        %s\n' "$SITE_MODE"
-	[[ "$SITE_MODE" == "split" ]] && printf '  前缀        %s (%s)\n' "$SITE_PREFIX" "$([[ "$SITE_STRIP" == "1" ]] && printf strip || printf keep)"
-	[[ "$SITE_MODE" == "split" ]] && printf '  前端        %s\n' "$SITE_FRONTEND"
-	if [[ "$SITE_MODE" == "path" ]]; then
-		printf '  路由数      %s\n' "$(route_count "$SITE_NAME")"
-		local line
-		while IFS= read -r line; do
-			[[ -z "$line" || "$line" == \#* ]] && continue
-			IFS='|' read -r R_PATH R_UPSTREAM R_STRIP R_INSECURE R_REWRITES R_HOST_MODE R_HOST_VALUE R_CF <<< "$line"
-			printf '    %-12s -> %s\n' "$R_PATH" "$R_UPSTREAM"
-		done < <(cat "$(routes_file "$SITE_NAME")" 2>/dev/null)
-		printf '  提示        用 %s route list -d %s 管理路径\n' "$CMD_NAME" "$SITE_DOMAIN"
-	else
-		printf '  源站        %s\n' "$SITE_UPSTREAM"
-	fi
+	printf '  模式        路径网关\n'
+	printf '  路由数      %s\n' "$(route_count "$SITE_NAME")"
+	local line
+	while IFS= read -r line; do
+		[[ -z "$line" || "$line" == \#* ]] && continue
+		IFS='|' read -r R_PATH R_UPSTREAM R_STRIP R_INSECURE R_REWRITES R_HOST_MODE R_HOST_VALUE R_CF <<< "$line"
+		printf '    %-12s -> %s\n' "$R_PATH" "$R_UPSTREAM"
+	done < <(cat "$(routes_file "$SITE_NAME")" 2>/dev/null)
+	printf '  提示        用 %s route list -d %s 管理路径\n' "$CMD_NAME" "$SITE_DOMAIN"
 	printf '  TLS         %s\n' "$SITE_TLS"
 	printf '  证书到期    %s\n' "$(cert_expiry_of "$cpath")"
 	printf '  监听        %s / %s\n' "$SITE_HTTP_PORT" "$SITE_HTTPS_PORT"
@@ -1913,7 +1758,7 @@ cmd_check() {
 	base="$(site_public_base)"
 	scheme="http"; port="$SITE_HTTP_PORT"
 	if [[ "$SITE_TLS" != "none" ]]; then scheme="https"; port="$SITE_HTTPS_PORT"; fi
-	if [[ "$SITE_MODE" == "split" ]]; then path="$SITE_PREFIX"; else path=""; fi
+	path=""
 
 	local up="${SITE_UPSTREAM%/}/System/Info/Public"
 	local local_base="${scheme}://127.0.0.1:${port}"
@@ -1967,11 +1812,7 @@ cmd_check() {
 	fi
 
 	hr
-	if [[ "$SITE_MODE" == "path" ]]; then
-		info "路径网关请逐路由自检：${CMD_NAME} route check -d ${SITE_DOMAIN}"
-	elif [[ "$SITE_MODE" == "split" ]]; then
-		info "前端应为 ${base}/ ，接口为 ${base}${path}/"
-	fi
+	info "路径网关请逐路由自检：${CMD_NAME} route check -d ${SITE_DOMAIN}"
 	return 0
 }
 
@@ -2367,7 +2208,7 @@ add 选项：
   -y, --yes                 跳过确认
 
 说明：
-  先建网关：${CMD_NAME} add -d gw.example.com -m path -e nginx --https-port 8443 -y
+  先建网关：${CMD_NAME} add -d gw.example.com -e nginx --https-port 8443 -y
   再加路径：${CMD_NAME} route add -d gw.example.com -p /zz -u https://emby.example.com -y
   播放器（如 SenPlayer）服务器地址填：主机=gw.example.com、路径=/zz、端口=8443。
   官方 Emby Web/App 不会自动带路径，不适用此模式。
@@ -2394,55 +2235,37 @@ ${CMD_NAME} ${VERSION} — Emby / Jellyfin 反向代理管理器
   menu       交互菜单（直接执行 ${CMD_NAME} / ${ALIAS_NAME} 无参数也是这个）
              菜单里的 8) 是彻底卸载，等同 uninstall --all；7) 是路径网关管理
 
-add 选项：
-  -d, --domain <域名>            主域名（必填）
+add 选项（新建的是空网关，资源站由 route add 添加）：
+  -d, --domain <域名>            网关主域名（必填）
   -e, --engine caddy|nginx       默认 caddy
-  -m, --mode split|path
-                                 split=前后端分离（默认） / path=路径网关
-  -p, --prefix </emby>           split 模式对外前缀，默认 /emby
-      --keep / --strip           split 模式是否保留前缀，默认 keep
-  -F, --frontend <dir:/path|URL> split 模式的前端位置
-      -u, --upstream <URL>           后端，默认 http://127.0.0.1:8096
-                                     可省略协议与端口：stream-1.example.com → https://stream-1.example.com:443
       --tls auto|file|none       默认 auto
       --cert <路径> --key <路径>  tls=file 时必填
       --email <邮箱>             ACME 联系邮箱
       --http-port <端口> --https-port <端口>
       --http2 on|off             仅 nginx，默认 off（CVE-2026-123007）
-      --cf                       前端走 Cloudflare（从 Cf-Connecting-IP 取真实 IP）
-      --upstream-insecure        上游证书自签时跳过校验（会自动检测）
-      --upstream-host <host>     传给上游的 Host 头（默认自动用上游自身域名，不带端口）
-  -R, --rewrite <from[=>to]>     nginx：替换响应体里的域名（可重复）
-                                 --rewrite stream-1.a.com=>wawo3.lhc520.com
-                                 只写 from 时换成本站域名；依赖 sub_filter，仅 nginx
-      --host-mode upstream|client|upstream-port
-                                 upstream=只用上游域名（默认，推荐）
-                                 upstream-port=上游域名:端口（有的站会拒绝）
-                                 client=客户端访问的域名（老行为）
+      --cf                       走 Cloudflare（从 Cf-Connecting-IP 取真实 IP）
       --no-log                   不写访问日志
   -n, --name <名字>              站点名，默认由域名生成
       --force                    同名站点已存在时直接覆盖（先拆旧配置再建）
   -y, --yes                      全部用默认值，不提问
 
+注：v1.3.2 起只支持 path 路径网关一种模式。-m split / -m standalone
+    已移除；前后端分离（主站+独立推流域）请用两条 path + --rewrite。
+
 examples:
-  # 前后端分离（默认模式）：域名根给前端，/emby 给后端，保留前缀
-  ${CMD_NAME} add -d emby.example.com -p /emby \\
-      -F dir:/var/www/emby-web -u http://127.0.0.1:8096 -y
-
-  # 前后端分离 + Nginx + 后端是自签 HTTPS
-  ${CMD_NAME} add -d emby.example.com -e nginx -m split \\
-      -F http://127.0.0.1:8080 -u https://10.0.0.5:8920 --upstream-insecure -y
-
   # 路径网关：一个域名挂多条路径，各反代不同 Emby（只需一条 A 记录）
-  ${CMD_NAME} add -d gw.example.com -m path -e nginx --https-port 8443 -y
+  ${CMD_NAME} add -d gw.example.com -e nginx --https-port 8443 -y
   ${CMD_NAME} route add -d gw.example.com -p /zz -u https://emby-a.example.com -y
   ${CMD_NAME} route add -d gw.example.com -p /myg -u https://emby-b.example.com -y
   ${CMD_NAME} route list -d gw.example.com
 
-split 模式下默认 keep（不剥前缀），需要把 Emby 的 Base URL 设成前缀本身：
-  Emby:     设置 → 高级 → 主机(Base URL) = /emby
-  Jellyfin: 控制台 → 网络 → Base URL   = /emby
-若后端是别人的、动不了 Base URL，请加 --strip（前缀会被剥离，官方 Web UI 会半残）。
+  # 前后端分离（主站 + 独立推流域）：两条路径 + rewrite 把推流域名换掉
+  ${CMD_NAME} route add -d gw.example.com -p /main \\
+      -u https://emby.example.com \\
+      --rewrite 'stream.example.com=>gw.example.com:8443/stream' -y
+  ${CMD_NAME} route add -d gw.example.com -p /stream -u https://stream.example.com -y
+
+播放器要能填「路径」并自己带前缀（SenPlayer / Infuse 等）；官方 Emby Web/App 不适用。
 
 彻底卸载（推荐）：
   sudo ${CMD_NAME} uninstall --all
@@ -2469,7 +2292,7 @@ route_menu() {
 	if [[ ${#path_gws[@]} -eq 1 ]]; then
 		gw_domain="${path_gws[0]}"
 	elif [[ ${#path_gws[@]} -eq 0 ]]; then
-		die "还没有路径网关。先用菜单 1) 新建站点、模式选 3) 路径网关。"
+		die "还没有路径网关。先用菜单 1) 新建站点（现在只有 path 网关一种）。"
 	fi
 
 	while true; do
