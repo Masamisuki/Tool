@@ -16,7 +16,7 @@
 # ==============================================================================
 set -uo pipefail
 
-VERSION="3.37"
+VERSION="3.38"
 
 # 安装后的命令名
 CMD_NAME="qc"
@@ -1334,7 +1334,8 @@ act_iperf3() {
 
 
 # ---------------------------------------------------------------- Speedtest 测速（Ookla 官方 CLI，tarball 直装，不碰 apt 源）
-# 官方静态 tarball：解压后单个二进制，装到 /usr/local/bin/speedtest，卸载删这一个文件即可。
+# 官方静态 tarball：解压后单个二进制，装到 /usr/local/bin/speedtest，不碰 apt 源。
+# 落地物：二进制 + 首次运行生成的 Ookla 许可配置 + 选地区时的节点 CSV 缓存，卸载时全部清理。
 # 覆盖 x86_64 / aarch64 / armhf / armel / i386；musl 静态链接，不依赖系统 glibc。
 _speedtest_arch() {
   local m; m="$(uname -m 2>/dev/null)"
@@ -1384,7 +1385,7 @@ _speedtest_install() {
     err "安装失败（可能需要 root 权限）"; return 1
   fi
   ok "已安装：$(/usr/local/bin/speedtest --version 2>&1 | head -1)"
-  dim "  不写 apt 源、不放配置文件——卸载时删这一个文件即可"
+  dim "  不写 apt 源、不装依赖——卸载时清理二进制与运行产生的配置/缓存"
   return 0
 }
 
@@ -1472,7 +1473,7 @@ act_speedtest() {
     info "  3) 指定服务器测速（输入 ID，或列出 Ookla 附近节点）"
     info "  4) 列出 Ookla 附近服务器（按 IP 定位，可能不准）"
     info "  5) 按国家/地区选节点 ★ 推荐（IP 定位不准时用）"
-    info "  6) 卸载（只删 /usr/local/bin/speedtest）"
+    info "  6) 卸载（清二进制 + 许可配置 + 地区节点缓存）"
     info "  0) 返回"
     echo
     dim "  提示：若 IP 定位与实际所在地不符（如人在新加坡却显示德国），用 5 选地区节点"
@@ -1534,16 +1535,27 @@ act_speedtest() {
           dim "  本工具未安装 Speedtest，无需卸载"
           continue
         fi
-        if ! confirm_explicit "确认删除 /usr/local/bin/speedtest？"; then
+        if ! confirm_explicit "确认删除 Speedtest（二进制 + 许可配置 + 地区节点缓存）？"; then
           dim "  已取消"
           continue
         fi
         rm -f /usr/local/bin/speedtest
+        # 清理 Ookla CLI 运行 --accept-license 后生成的许可配置（按 home 清，兼容 sudo -E）
+        rm -f "${HOME:-/root}/.config/ookla/speedtest-cli.json" "/root/.config/ookla/speedtest-cli.json"
+        rmdir "${HOME:-/root}/.config/ookla" /root/.config/ookla 2>/dev/null || true
+        # 清理本工具按天缓存的地区节点 CSV（仅 vpst-speedtest 前缀，不动其它 /tmp 文件）
+        rm -f "${TMPDIR:-/tmp}"/vpst-speedtest-*.csv
         if [ ! -e /usr/local/bin/speedtest ]; then
-          ok "已卸载（/usr/local/bin/speedtest 已删除）"
+          ok "已卸载（二进制 / 许可配置 / 地区节点缓存均已清理）"
           if command -v speedtest >/dev/null 2>&1; then
             warn "系统里还有其它来源的 speedtest：$(command -v speedtest)（本工具未动它）"
           fi
+          # 残留自检
+          local left=0
+          [ -e /usr/local/bin/speedtest ] && left=1
+          [ -e "${HOME:-/root}/.config/ookla/speedtest-cli.json" ] && left=1
+          ls "${TMPDIR:-/tmp}"/vpst-speedtest-*.csv >/dev/null 2>&1 && left=1
+          [ "$left" -eq 0 ] && ok "残留自检：干净" || warn "仍有残留，请手动检查"
         else
           err "删除失败，请手动：rm -f /usr/local/bin/speedtest"
         fi
