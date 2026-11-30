@@ -14,6 +14,7 @@
 #   3. path 网关会重写 Location / Content-Location 响应头（v1.2.1）：源站绝对 URL
 #      与根相对路径都补齐对外前缀，已带前缀的原样保留，避免 302 跳出路径前缀。
 #   4. v1.3.0 移除 standalone；v1.3.2 移除 split，只保留 path 一种模式。
+#   5. v1.3.3 修复卸载残留：日志删除改到引擎 reload 之后，避免旧 worker 写回导致"复活"。
 #   5. v1.3.1 修复 route 命令族的子 shell 变量丢失 bug：route_gateway_site 用命令
 #      替换调用导致 load_site 加载的 SITE_ENGINE/SITE_NAME 丢失，nginx 网关被误判为
 #      caddy；改用全局变量 GW_FOUND 在当前 shell 加载。
@@ -23,7 +24,7 @@
 set -uo pipefail
 
 CMD_NAME="emby-rp"
-VERSION="1.3.2"
+VERSION="1.3.3"
 
 CONF_DIR="/etc/emby-rp"
 SITES_DIR="$CONF_DIR/sites"
@@ -2070,17 +2071,14 @@ cmd_uninstall() {
 	fi
 	DOMAINS_FOR_AUDIT=("${domains[@]:-}")
 
-	# 1) 站点配置与日志
+	# 1) 站点配置（日志留到步骤 5.5 再删，避免 reload 时旧 worker 写回导致"复活"）
 	if [[ -n "$names" ]]; then
 		while read -r n; do
 			[[ -n "$n" ]] || continue
 			valid_site_name "$n" || { warn "跳过非法站点名：$n"; continue; }
 			rm -f "$(caddy_site_path "$n")" "$(nginx_site_path "$n")"
-			rm -f "$NGINX_LOG_DIR/emby-rp-${n}.log" "$NGINX_LOG_DIR/emby-rp-${n}.error.log"
-			rm -f "$CADDY_LOG_DIR/emby-rp-${n}.log"
-			rm -f "$CADDY_LOG_DIR/emby-rp-${n}".log.*
 		done <<< "$names"
-		ok "站点配置与日志已删除"
+		ok "站点配置已删除"
 	fi
 
 	# 2) Caddyfile 托管块
@@ -2120,6 +2118,22 @@ cmd_uninstall() {
 	# 5) 重载引擎
 	if engine_running caddy; then systemctl reload caddy >/dev/null 2>&1 || true; fi
 	if engine_running nginx; then systemctl reload nginx >/dev/null 2>&1 || true; fi
+
+	# 5.5) 日志清理：必须在引擎 reload 之后做。
+	#      若在 reload 前删除，nginx 旧 worker 退出时会把缓冲日志写回，文件"复活"。
+	#      不停止整个引擎（避免影响同机其它站点）：reload 让旧配置下线，
+	#      短暂等待旧 worker 退出释放 fd，再删除日志。
+	if [[ -n "$names" ]]; then
+		sleep 2
+		while read -r n; do
+			[[ -n "$n" ]] || continue
+			valid_site_name "$n" || continue
+			rm -f "$NGINX_LOG_DIR/emby-rp-${n}.log" "$NGINX_LOG_DIR/emby-rp-${n}.error.log"
+			rm -f "$CADDY_LOG_DIR/emby-rp-${n}.log"
+			rm -f "$CADDY_LOG_DIR/emby-rp-${n}".log.*
+		done <<< "$names"
+		ok "站点日志已删除"
+	fi
 
 	# 6) 软件包
 	if [[ $purge_pkgs -eq 1 ]]; then
