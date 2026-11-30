@@ -16,7 +16,7 @@
 # ==============================================================================
 set -uo pipefail
 
-VERSION="3.36"
+VERSION="3.37"
 
 # 安装后的命令名
 CMD_NAME="qc"
@@ -1640,6 +1640,29 @@ _aria2_uninstall() {
     if command -v dpkg-query >/dev/null 2>&1 && dpkg-query -W -f='${db:Status-Abbrev}' aria2 2>/dev/null | grep -q '^rc'; then
       dpkg --purge aria2 >/dev/null 2>&1 || true
     fi
+    # aria2 会自动带进依赖 libaria2-0（运行库）。只 purge 主包会留下孤儿依赖，
+    # 不能全局 autoremove（会误删机器上其它无关孤儿包），这里精准清掉它。
+    # 先确认它是自动安装的、且没有别的包依赖它，再删，避免误伤。
+    if dpkg-query -W -f='${Status}' libaria2-0 2>/dev/null | grep -q 'install ok installed'; then
+      local auto=1 rdep
+      apt-mark showauto 2>/dev/null | grep -qx 'libaria2-0' || auto=0
+      # 只排除自身；其余反向依赖（含 libaria2-0-dev 等）逐个查是否已安装。
+      # 不能按前缀排除 dev 包——它依赖 libaria2-0，装着就必须保留。
+      rdep="$(apt-cache rdepends libaria2-0 2>/dev/null | sed '1,/Reverse Depends:/d' | sed 's/^[[:space:]|]*//' | grep -vE '^libaria2-0$' | tr '\n' ' ')"
+      local inuse=0 p
+      for p in $rdep; do
+        dpkg-query -W -f='${Status}' "$p" 2>/dev/null | grep -q 'install ok installed' && { inuse=1; break; }
+      done
+      if [ "$auto" = 1 ] && [ "$inuse" = 0 ]; then
+        DEBIAN_FRONTEND=noninteractive apt-get purge -y -qq libaria2-0 >/dev/null 2>&1 || true
+        ok "已清理 aria2 的孤儿依赖 libaria2-0"
+      else
+        dim "  libaria2-0 被其它包依赖或非自动安装，保留不动"
+      fi
+    fi
+    # 清掉本次安装产生的 apt 缓存 deb（只删 aria2/libaria2 相关，不碰其它缓存）
+    rm -f /var/cache/apt/archives/aria2_*.deb /var/cache/apt/archives/libaria2-0_*.deb \
+          /var/cache/apt/archives/libaria2-0-dev_*.deb 2>/dev/null || true
   elif command -v dnf >/dev/null 2>&1; then
     dnf remove -y -q aria2 >/dev/null 2>&1 || rc=$?
   elif command -v yum >/dev/null 2>&1; then
@@ -1673,6 +1696,22 @@ _aria2_uninstall() {
   fi
   if command -v dpkg-query >/dev/null 2>&1; then
     dpkg-query -W -f='${db:Status-Abbrev}\n' aria2 2>/dev/null | grep -q '^rc' && warn "dpkg 中 aria2 仍有 rc 状态记录（非文件残留）"
+    # 孤儿依赖：libaria2-0 若还装着（自动包、又无人依赖）算残留
+    if dpkg-query -W -f='${Status}' libaria2-0 2>/dev/null | grep -q 'install ok installed'; then
+      local rdep2 inuse2=0 p2
+      rdep2="$(apt-cache rdepends libaria2-0 2>/dev/null | sed '1,/Reverse Depends:/d' | sed 's/^[[:space:]|]*//' | grep -vE '^libaria2-0$' | tr '\n' ' ')"
+      for p2 in $rdep2; do
+        dpkg-query -W -f='${Status}' "$p2" 2>/dev/null | grep -q 'install ok installed' && { inuse2=1; break; }
+      done
+      [ "$inuse2" = 0 ] && { err "孤儿依赖 libaria2-0 仍存在"; left=1; }
+    fi
+  fi
+  # apt 缓存里的 aria2 安装包
+  x="$(ls /var/cache/apt/archives/aria2_*.deb /var/cache/apt/archives/libaria2-0_*.deb /var/cache/apt/archives/libaria2-0-dev_*.deb 2>/dev/null)"
+  if [ -n "$x" ]; then
+    err "apt 缓存仍有 aria2 安装包："
+    printf '%s\n' "$x" | sed 's/^/    /'
+    left=1
   fi
   if [ "$left" = 0 ]; then
     ok "未发现残留，卸载干净"
