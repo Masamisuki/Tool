@@ -16,7 +16,7 @@
 # ==============================================================================
 set -uo pipefail
 
-VERSION="3.41"
+VERSION="3.42"
 
 # 安装后的命令名
 CMD_NAME="qc"
@@ -628,7 +628,7 @@ _ssh_set_port() {
 
 # 语法检查 + 重启 sshd；改端口时屏蔽 ssh.socket，否则 systemd 会忽略 Port
 _ssh_restart() {
-  local bin="" unit=""
+  local bin="" unit="" rc=1
   if command -v sshd >/dev/null 2>&1; then bin=sshd
   elif [ -x /usr/sbin/sshd ]; then bin=/usr/sbin/sshd; fi
   if [ -n "$bin" ] && ! "$bin" -t; then
@@ -637,23 +637,30 @@ _ssh_restart() {
   fi
   case "$(_ssh_init)" in
     systemd)
-      if systemctl list-unit-files 2>/dev/null | grep -q 'ssh.socket'; then
+      # ssh.socket 会忽略 sshd_config 里的 Port，改端口必须先屏蔽它
+      if systemctl list-unit-files 2>/dev/null | grep -qi 'ssh.socket'; then
         dim "  检测到 ssh.socket，正在屏蔽以避免忽略 Port（恢复用 systemctl unmask ssh.socket）"
         systemctl stop ssh.socket >/dev/null 2>&1
         systemctl disable ssh.socket >/dev/null 2>&1
         systemctl mask ssh.socket >/dev/null 2>&1
       fi
       systemctl daemon-reload >/dev/null 2>&1
-      systemctl list-unit-files 2>/dev/null | grep -q '^ssh.service'  && unit=ssh
-      systemctl list-unit-files 2>/dev/null | grep -q '^sshd.service' && unit=sshd
-      [ -z "$unit" ] && { err "未找到 ssh.service / sshd.service"; return 1; }
-      systemctl unmask "$unit.service" >/dev/null 2>&1 || true
-      systemctl enable "$unit" >/dev/null 2>&1 || true
-      systemctl restart "$unit" >/dev/null 2>&1
+      # 不靠 list-unit-files 的文本匹配（不同版本输出带前导空格/别名，易漏判）。
+      # 直接逐个尝试常见的服务名，哪个能 restart 成功就用哪个；单元不存在会自然跳过。
+      for unit in ssh sshd; do
+        systemctl unmask "$unit.service" >/dev/null 2>&1 || true
+        if systemctl restart "$unit.service" >/dev/null 2>&1; then
+          systemctl enable "$unit.service" >/dev/null 2>&1 || true
+          rc=0
+          break
+        fi
+      done
+      [ "$rc" -ne 0 ] && err "ssh / sshd 服务重启失败，请检查服务名或用控制台手动重启"
       ;;
-    openrc) rc-service sshd restart >/dev/null 2>&1 ;;
-    *)      service ssh restart >/dev/null 2>&1 || service sshd restart >/dev/null 2>&1 ;;
+    openrc) rc-service sshd restart >/dev/null 2>&1 && rc=0 ;;
+    *)      ( service ssh restart >/dev/null 2>&1 || service sshd restart >/dev/null 2>&1 ) && rc=0 ;;
   esac
+  return "$rc"
 }
 
 _ssh_port_free() {
