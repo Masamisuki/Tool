@@ -16,7 +16,7 @@
 # ==============================================================================
 set -uo pipefail
 
-VERSION="3.40"
+VERSION="3.41"
 
 # 安装后的命令名
 CMD_NAME="qc"
@@ -1029,6 +1029,45 @@ _ssh_key_del_line() {
   rm -f "$tmp"; chmod 600 "$_SSH_AUTH"
 }
 
+# 从 GitHub 拉取某用户的全部公钥并批量导入（复用 append 的去重逻辑）
+# .keys 端点返回纯公钥文本，每行一把；也接受用户直接贴完整 URL
+_ssh_key_from_github() {
+  step "从 GitHub 拉取公钥"
+  local input url tmp content nkeys
+  ask "  GitHub 用户名或完整 .keys 链接: " input || { echo; return 0; }
+  [ -z "$input" ] && { warn "没有输入"; return 0; }
+  case "$input" in
+    http://*|https://*) url="$input" ;;
+    */*)  url="https://github.com/${input}" ;;                 # 已是 user/... 形式
+    *)    url="https://github.com/${input}.keys" ;;            # 纯用户名
+  esac
+  # 没带 .keys 又不是完整链接时补上（避免拉到 HTML 主页）
+  case "$url" in *.keys) ;; *) url="${url%/}.keys" ;; esac
+  dim "  拉取 $url"
+  tmp=$(mktemp)
+  if ! fetch "$url" "$tmp"; then
+    err "拉取失败（用户名不存在 / 网络不通 / 被墙）"; rm -f "$tmp"; return 0
+  fi
+  # 校验：内容里至少有一行是 ssh-/ecdsa-/sk- 开头的公钥，且不是 HTML 错误页
+  if head -c 512 "$tmp" | grep -qiE '<!DOCTYPE|<html|404: Not Found'; then
+    err "拉到的是错误页，不是公钥（用户名可能不存在或该账号无公钥）"; rm -f "$tmp"; return 0
+  fi
+  nkeys=$(grep -cE '^(ssh-|ecdsa-|sk-)' "$tmp" 2>/dev/null)
+  if [ "${nkeys:-0}" -eq 0 ]; then
+    err "内容里没有找到有效公钥"; rm -f "$tmp"; return 0
+  fi
+  ok "找到 $nkeys 把公钥"
+  content=$(cat "$tmp"); rm -f "$tmp"
+  # 备注用用户名，一眼看出来源
+  local tag
+  case "$url" in
+    https://github.com/*)
+      tag="GitHub:$(printf '%s' "$url" | sed -E 's#https://github.com/([^/]+).*#\1#; s#\.keys$##')" ;;
+    *) tag="GitHub" ;;
+  esac
+  _ssh_key_append "$content" "$tag"
+}
+
 _ssh_keys_menu() {
   step "SSH 密钥管理"
   _ssh_key_scan
@@ -1043,12 +1082,13 @@ _ssh_keys_menu() {
     done
   fi
   echo
-  info "  1) 添加公钥"
-  info "  2) 删除指定公钥"
-  info "  3) 清空全部公钥"
+  info "  1) 添加公钥（手动粘贴）"
+  info "  2) 从 GitHub 拉取公钥（推荐，输用户名即可）"
+  info "  3) 删除指定公钥"
+  info "  4) 清空全部公钥"
   info "  0) 返回"
   local c
-  if ! ask "  选择 [0-3]: " c; then echo; return 0; fi
+  if ! ask "  选择 [0-4]: " c; then echo; return 0; fi
   case "$c" in
     1)
       step "添加公钥"
@@ -1065,7 +1105,8 @@ _ssh_keys_menu() {
       [ -z "$src" ] && src="手动添加"
       _ssh_key_append "$content" "$src"
       ;;
-    2)
+    2) _ssh_key_from_github ;;
+    3)
       [ "$n" -eq 0 ] && { warn "没有可删除的公钥"; return 0; }
       local idx found=0 j
       ask "  输入要删除的序号（回车取消）: " idx || return 0
@@ -1078,7 +1119,7 @@ _ssh_keys_menu() {
         _ssh_key_del_line "${_SSH_KEY_LINE[$j]}" && ok "已删除"
       fi
       ;;
-    3)
+    4)
       [ "$n" -eq 0 ] && { warn "没有可清空的公钥"; return 0; }
       if confirm_explicit "确认清空全部公钥？清空后可能再也无法登录（请输入 yes）"; then
         : > "$_SSH_AUTH"; chmod 600 "$_SSH_AUTH"; ok "已清空全部公钥"
