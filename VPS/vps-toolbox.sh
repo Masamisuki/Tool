@@ -16,7 +16,7 @@
 # ==============================================================================
 set -uo pipefail
 
-VERSION="3.48"
+VERSION="3.49"
 
 # 安装后的命令名
 CMD_NAME="qc"
@@ -861,6 +861,16 @@ _ssh_f2b_set() {
   ok "已设置 $key = $val"
 }
 
+# 改 SSH 端口后同步 Fail2Ban jail 的 port，避免 F2B 盯着旧端口导致防暴破失效
+# 仅在 F2B 已安装且 jail 存在时生效；未装则由后续 _ssh_f2b_install 生成新 jail
+_ssh_f2b_sync_port() {
+  local port="$1"
+  command -v fail2ban-client >/dev/null 2>&1 || return 0
+  [ -f "$_SSH_JAIL" ] || return 0
+  [ "$(_ssh_f2b_get port)" = "$port" ] && return 0
+  _ssh_f2b_set port "$port"
+}
+
 _ssh_f2b_menu() {
   if ! command -v fail2ban-client >/dev/null 2>&1; then
     step "Fail2Ban 防护"
@@ -1197,10 +1207,11 @@ _ssh_port_menu() {
 
   if [ "$ok_port" -eq 1 ]; then
     ok "SSH 端口已改为 $np"
+    _ssh_f2b_sync_port "$np"
     warn "云服务器请到安全组放行 TCP $np，否则会连不上"
   else
     warn "改端口失败，正在自动回滚到 $cur ..."
-    _ssh_set_port "$cur"
+    _ssh_restore_one Port "$cur"
     [ "$fw" -eq 1 ] && _ssh_fw_close "$np"
     if _ssh_restart && _ssh_wait_port "$cur"; then
       warn "已回滚到 $cur，当前连接应该安全"
@@ -1515,10 +1526,11 @@ act_key_init() {
       _ssh_fw_open "$port" && fw=1
       if _ssh_set_port "$port" && _ssh_restart && _ssh_wait_port "$port"; then
         ok "端口已改为 $port"
+        _ssh_f2b_sync_port "$port"
         warn "云服务器请到安全组放行 TCP $port"
       else
         warn "改端口失败，自动回滚到 $cur ..."
-        _ssh_set_port "$cur"
+        _ssh_restore_one Port "$cur"
         [ "$fw" -eq 1 ] && _ssh_fw_close "$port"
         if _ssh_restart && _ssh_wait_port "$cur"; then
           warn "已回滚到 $cur，当前连接安全"
