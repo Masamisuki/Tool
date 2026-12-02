@@ -16,7 +16,7 @@
 # ==============================================================================
 set -uo pipefail
 
-VERSION="3.42"
+VERSION="3.43"
 
 # 安装后的命令名
 CMD_NAME="qc"
@@ -810,7 +810,7 @@ _ssh_f2b_uninstall() {
   systemctl stop fail2ban >/dev/null 2>&1
   systemctl disable fail2ban >/dev/null 2>&1
   case "$mgr" in
-    apt)  DEBIAN_FRONTEND=noninteractive apt-get purge -y -qq fail2ban >/dev/null 2>&1
+    apt)  DEBIAN_FRONTEND=noninteractive apt-get purge -y -qq fail2ban python3-systemd >/dev/null 2>&1
           apt-get autoremove -y --purge >/dev/null 2>&1 ;;
     dnf|yum)  $mgr remove -y fail2ban >/dev/null 2>&1 ;;
     apk)  apk del fail2ban >/dev/null 2>&1 ;;
