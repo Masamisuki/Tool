@@ -16,7 +16,7 @@
 # ==============================================================================
 set -uo pipefail
 
-VERSION="3.39"
+VERSION="3.40"
 
 # 安装后的命令名
 CMD_NAME="qc"
@@ -56,7 +56,6 @@ SELF_URLS=(
 declare -A REMOTE_MARKERS=(
   ["net-tcp-tune"]="net-tcp-tune.log"
   ["tcpfit"]="单机 TCP 调优代理"
-  ["key.sh"]="SSH Security Installer (key.sh)"
   ["warp-go.sh"]="trap cleanup_resources EXIT INT TERM"
   ["install-lite.sh"]="POSIX installer for systemd Linux and OpenWrt/procd soft routers."
   ["NodeQuality"]="LloydAsp/NodeQuality"
@@ -524,13 +523,641 @@ act_bbrv3() {
   dim "  ④ 卸载:              重跑本项 → 上游菜单选 9"
 }
 
+# ============================================================ SSH 加固（内置，替代 key.sh）
+# 只做两项：密钥管理 + 修改 SSH 端口。无外部脚本依赖、不装任何软件包。
+# 改端口失败会自动回滚到原端口——这是防锁死兜底，不是"恢复原状"功能。
+
+_SSH_MAIN=/etc/ssh/sshd_config
+_SSH_DIR=/etc/ssh/sshd_config.d
+_SSH_DROPIN="${_SSH_DIR}/00-vpstoolbox.conf"
+_SSH_AUTH="${HOME:-/root}/.ssh/authorized_keys"
+
+# SSH 危险操作专用确认：默认 N，回车=取消，只有输入 y/yes 才继续
+_ssh_confirm_no() {
+  local a
+  ask "  ${YELLOW}$1 [y/N]: ${NC}" a || return 1
+  case "$a" in
+    [yY]|[yY][eE][sS]) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
+# 探测 init 系统
+_ssh_init() {
+  if command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then
+    echo systemd
+  elif command -v rc-service >/dev/null 2>&1; then
+    echo openrc
+  else
+    echo sysvinit
+  fi
+}
+
+# 读取当前真正生效的端口：sshd -T 优先，再退回配置文件
+_ssh_get_port() {
+  local bin="" p=""
+  if command -v sshd >/dev/null 2>&1; then bin=sshd
+  elif [ -x /usr/sbin/sshd ]; then bin=/usr/sbin/sshd; fi
+  [ -n "$bin" ] && p=$("$bin" -T 2>/dev/null | awk 'tolower($1)=="port"{v=$2} END{print v}')
+  [ -z "$p" ] && p=$(grep -iE '^[[:space:]]*Port[[:space:]]+' "$_SSH_MAIN" 2>/dev/null | tail -1 | awk '{print $2}')
+  [ -z "$p" ] && [ -f "$_SSH_DROPIN" ] && \
+    p=$(grep -iE '^[[:space:]]*Port[[:space:]]+' "$_SSH_DROPIN" 2>/dev/null | tail -1 | awk '{print $2}')
+  echo "${p:-22}"
+}
+
+# 把某文件里的同名全局参数注释掉（第一个 Match 块之后不动，避免误伤差异化配置）
+_ssh_comment_param() {
+  local param="$1" file="$2" tmp
+  [ -f "$file" ] && [ -s "$file" ] || return 0
+  tmp=$(mktemp)
+  awk -v p="$param" '
+    BEGIN { inm=0 }
+    tolower($0) ~ /^[[:space:]]*match[[:space:]]/ { inm=1 }
+    inm { print; next }
+    /disabled by vpstoolbox/ { print; next }
+    $0 ~ ("^[[:space:]]*#?[[:space:]]*" p "[[:space:]=][[:space:]]*.*$") {
+      line=$0
+      sub(/^[[:space:]]*#?[[:space:]]*/, "", line)
+      sub(/^[^[:space:]=]+[[:space:]=][[:space:]]*/, "", line)
+      sub(/[[:space:]]+$/, "", line)
+      if (line=="") print "# " p " (disabled by vpstoolbox)"
+      else print "# " p " " line " (disabled by vpstoolbox)"
+      next
+    }
+    { print }
+  ' "$file" > "$tmp"
+  [ -s "$tmp" ] && cp "$tmp" "$file"
+  rm -f "$tmp"
+}
+
+# 写端口：优先 drop-in，主配置没加载 .d 目录时退回改主文件
+_ssh_set_port() {
+  local port="$1" use_dir=0 conf tmp
+  if [ -d "$_SSH_DIR" ] && grep -qiE '^[[:space:]]*Include[[:space:]]+.*sshd_config\.d' "$_SSH_MAIN" 2>/dev/null; then
+    use_dir=1
+  elif [ -d "$_SSH_DIR" ]; then
+    warn "主配置未加载 $_SSH_DIR/*.conf，本次直接写入主配置文件"
+  fi
+  if [ "$use_dir" = 1 ]; then
+    _ssh_comment_param Port "$_SSH_MAIN"
+    for conf in "$_SSH_DIR"/*.conf; do
+      [ -f "$conf" ] || continue
+      [ "$conf" = "$_SSH_DROPIN" ] && continue
+      _ssh_comment_param Port "$conf"
+    done
+    [ ! -f "$_SSH_DROPIN" ] && : > "$_SSH_DROPIN"
+    sed -i -E '/^[[:space:]]*#?[[:space:]]*Port[[:space:]=]/d' "$_SSH_DROPIN"
+    echo "Port $port" >> "$_SSH_DROPIN"
+  else
+    [ -f "$_SSH_MAIN" ] || { err "找不到 $_SSH_MAIN"; return 1; }
+    tmp=$(mktemp)
+    awk -v p="$port" '
+      BEGIN { inm=0; ins=0 }
+      tolower($0) ~ /^[[:space:]]*match[[:space:]]/ {
+        if (!ins) { print "Port " p; ins=1 }
+        inm=1
+      }
+      !inm && $0 ~ /^[[:space:]]*#?[[:space:]]*Port[[:space:]=]/ { next }
+      { print }
+      END { if (!ins) print "Port " p }
+    ' "$_SSH_MAIN" > "$tmp"
+    if [ -s "$tmp" ]; then cp "$tmp" "$_SSH_MAIN"; rm -f "$tmp"
+    else rm -f "$tmp"; err "写入 $_SSH_MAIN 失败"; return 1; fi
+  fi
+}
+
+# 语法检查 + 重启 sshd；改端口时屏蔽 ssh.socket，否则 systemd 会忽略 Port
+_ssh_restart() {
+  local bin="" unit=""
+  if command -v sshd >/dev/null 2>&1; then bin=sshd
+  elif [ -x /usr/sbin/sshd ]; then bin=/usr/sbin/sshd; fi
+  if [ -n "$bin" ] && ! "$bin" -t; then
+    err "sshd 配置语法检查失败，已取消重启以防止断连"
+    return 1
+  fi
+  case "$(_ssh_init)" in
+    systemd)
+      if systemctl list-unit-files 2>/dev/null | grep -q 'ssh.socket'; then
+        dim "  检测到 ssh.socket，正在屏蔽以避免忽略 Port（恢复用 systemctl unmask ssh.socket）"
+        systemctl stop ssh.socket >/dev/null 2>&1
+        systemctl disable ssh.socket >/dev/null 2>&1
+        systemctl mask ssh.socket >/dev/null 2>&1
+      fi
+      systemctl daemon-reload >/dev/null 2>&1
+      systemctl list-unit-files 2>/dev/null | grep -q '^ssh.service'  && unit=ssh
+      systemctl list-unit-files 2>/dev/null | grep -q '^sshd.service' && unit=sshd
+      [ -z "$unit" ] && { err "未找到 ssh.service / sshd.service"; return 1; }
+      systemctl unmask "$unit.service" >/dev/null 2>&1 || true
+      systemctl enable "$unit" >/dev/null 2>&1 || true
+      systemctl restart "$unit" >/dev/null 2>&1
+      ;;
+    openrc) rc-service sshd restart >/dev/null 2>&1 ;;
+    *)      service ssh restart >/dev/null 2>&1 || service sshd restart >/dev/null 2>&1 ;;
+  esac
+}
+
+_ssh_port_free() {
+  local port="$1"
+  if command -v ss >/dev/null 2>&1; then
+    ss -Htuln "sport = :${port}" 2>/dev/null | grep -q . && return 1
+  elif command -v netstat >/dev/null 2>&1; then
+    netstat -tuln 2>/dev/null | grep -qE "[:.]${port}[[:space:]]" && return 1
+  fi
+  return 0
+}
+
+_ssh_wait_port() {
+  local port="$1" i
+  command -v ss >/dev/null 2>&1 || command -v netstat >/dev/null 2>&1 || return 0
+  for i in 1 2 3 4 5; do
+    if command -v ss >/dev/null 2>&1; then
+      ss -Htuln "sport = :${port}" 2>/dev/null | grep -q . && return 0
+    else
+      netstat -tuln 2>/dev/null | grep -qE "[:.]${port}[[:space:]]" && return 0
+    fi
+    sleep 1
+  done
+  return 1
+}
+
+_ssh_fw_open() {
+  local port="$1"
+  if command -v ufw >/dev/null 2>&1 && ufw status 2>/dev/null | grep -q 'active'; then
+    ufw allow "$port/tcp" >/dev/null 2>&1 && return 0
+  elif command -v firewall-cmd >/dev/null 2>&1 && systemctl is-active --quiet firewalld 2>/dev/null; then
+    firewall-cmd --permanent --add-port="${port}/tcp" >/dev/null 2>&1 && \
+      firewall-cmd --reload >/dev/null 2>&1 && return 0
+  fi
+  return 1
+}
+
+_ssh_fw_close() {
+  local port="$1"
+  if command -v ufw >/dev/null 2>&1 && ufw status 2>/dev/null | grep -q 'active'; then
+    ufw delete allow "$port/tcp" >/dev/null 2>&1
+  elif command -v firewall-cmd >/dev/null 2>&1 && systemctl is-active --quiet firewalld 2>/dev/null; then
+    firewall-cmd --permanent --remove-port="${port}/tcp" >/dev/null 2>&1
+    firewall-cmd --reload >/dev/null 2>&1
+  fi
+  return 0
+}
+
+# ---------- Fail2Ban ----------
+_SSH_JAIL="/etc/fail2ban/jail.local"
+
+_ssh_f2b_status() {
+  if command -v fail2ban-client >/dev/null 2>&1 && fail2ban-client ping >/dev/null 2>&1; then
+    printf '%s运行中%s' "$GREEN" "$NC"
+  elif command -v fail2ban-client >/dev/null 2>&1; then
+    printf '%s已装未运行%s' "$YELLOW" "$NC"
+  else
+    printf '%s未安装%s' "$DIM" "$NC"
+  fi
+}
+
+_ssh_pkg_mgr() {
+  if   command -v apt-get >/dev/null 2>&1; then echo apt
+  elif command -v dnf    >/dev/null 2>&1; then echo dnf
+  elif command -v yum    >/dev/null 2>&1; then echo yum
+  elif command -v apk    >/dev/null 2>&1; then echo apk
+  elif command -v zypper >/dev/null 2>&1; then echo zypper
+  else echo none; fi
+}
+
+# 生成精简 jail.local：只配 sshd jail，动态读取当前端口，系统日志后端
+_ssh_f2b_gen_jail() {
+  local port backend="auto" logpath="" filter="sshd" banaction="iptables-multiport"
+  port=$(_ssh_get_port); [ -z "$port" ] && port=22
+  # systemd + python3-systemd 走 journal，否则退回日志文件
+  if command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ] && \
+     python3 -c 'import systemd' 2>/dev/null; then
+    backend="systemd"
+  else
+    if [ -f /var/log/auth.log ]; then logpath="/var/log/auth.log"
+    elif [ -f /var/log/secure ]; then logpath="/var/log/secure"; fi
+  fi
+  command -v iptables >/dev/null 2>&1 || command -v nft >/dev/null 2>&1 || true
+  if ! command -v iptables >/dev/null 2>&1 && command -v nft >/dev/null 2>&1; then
+    banaction="nftables-multiport"
+  fi
+  cat <<EOF
+[DEFAULT]
+backend = ${backend}
+bantime.increment = true
+bantime.factor = 2
+bantime.maxtime = 7d
+dbfile = /var/lib/fail2ban/fail2ban.sqlite3
+dbpurgeage = 648000
+
+[sshd]
+enabled = true
+port = ${port}
+filter = ${filter}
+${logpath:+logpath = ${logpath}}
+maxretry = 5
+bantime = 600
+findtime = 3600
+banaction = ${banaction}
+ignoreip = 127.0.0.1/8
+EOF
+}
+
+_ssh_f2b_install() {
+  step "安装 Fail2Ban"
+  local mgr; mgr=$(_ssh_pkg_mgr)
+  [ "$mgr" = none ] && { err "未识别的包管理器，请手动安装 fail2ban"; return 1; }
+  info "包管理器：$mgr"
+  case "$mgr" in
+    apt)  apt-get update -y >/dev/null 2>&1
+          DEBIAN_FRONTEND=noninteractive apt-get install -y -qq fail2ban python3-systemd >/dev/null 2>&1 ;;
+    dnf|yum)  $mgr install -y fail2ban >/dev/null 2>&1 ;;
+    apk)  apk add --no-cache fail2ban >/dev/null 2>&1 ;;
+    zypper) zypper --non-interactive install fail2ban >/dev/null 2>&1 ;;
+  esac
+  hash -r 2>/dev/null
+  if ! command -v fail2ban-client >/dev/null 2>&1; then
+    err "Fail2Ban 安装失败，请检查软件源"
+    return 1
+  fi
+  # 生成配置 + 建数据库目录
+  [ -f "$_SSH_JAIL" ] || _ssh_f2b_gen_jail > "$_SSH_JAIL"
+  mkdir -p /var/lib/fail2ban && chmod 755 /var/lib/fail2ban
+  systemctl unmask fail2ban >/dev/null 2>&1 || true
+  systemctl enable fail2ban >/dev/null 2>&1 || true
+  systemctl restart fail2ban >/dev/null 2>&1
+  sleep 2
+  if fail2ban-client ping >/dev/null 2>&1; then
+    ok "Fail2Ban 已安装并运行"
+    dim "  配置文件 $_SSH_JAIL"
+  else
+    warn "已安装但服务未起来，请检查：journalctl -u fail2ban -n 30"
+  fi
+}
+
+_ssh_f2b_uninstall() {
+  step "卸载 Fail2Ban"
+  if ! confirm_explicit "确认卸载 Fail2Ban（含配置与数据库）？请输入 yes"; then
+    warn "已取消"; return 0
+  fi
+  local mgr; mgr=$(_ssh_pkg_mgr)
+  systemctl stop fail2ban >/dev/null 2>&1
+  systemctl disable fail2ban >/dev/null 2>&1
+  case "$mgr" in
+    apt)  DEBIAN_FRONTEND=noninteractive apt-get purge -y -qq fail2ban >/dev/null 2>&1
+          apt-get autoremove -y --purge >/dev/null 2>&1 ;;
+    dnf|yum)  $mgr remove -y fail2ban >/dev/null 2>&1 ;;
+    apk)  apk del fail2ban >/dev/null 2>&1 ;;
+    zypper) zypper --non-interactive remove fail2ban >/dev/null 2>&1 ;;
+  esac
+  hash -r 2>/dev/null
+  # 兜底清残留（apt 卸载失败时）
+  command -v fail2ban-client >/dev/null 2>&1 && dpkg --purge --force-all fail2ban >/dev/null 2>&1 || true
+  rm -f /usr/bin/fail2ban-client /usr/bin/fail2ban-server /usr/local/bin/fail2ban-* 2>/dev/null
+  rm -rf /var/lib/dpkg/info/fail2ban.* 2>/dev/null
+  if _ssh_confirm_no "是否同时删除配置和数据库（$_SSH_JAIL、/etc/fail2ban、/var/lib/fail2ban）？"; then
+    rm -rf /etc/fail2ban /var/lib/fail2ban
+    ok "已删除配置与数据库"
+  fi
+  ok "Fail2Ban 卸载完成"
+}
+
+# 读 jail.local 里 [sshd] 段的参数值
+_ssh_f2b_get() {
+  local key="$1"
+  [ -f "$_SSH_JAIL" ] || return 0
+  awk -v k="$key" '
+    BEGIN { inb=0 }
+    /^\[sshd\][[:space:]]*$/ { inb=1; next }
+    /^[[:space:]]*\[/ { inb=0 }
+    inb && $0 ~ "^[[:space:]]*" k "[[:space:]]*=" {
+      v=$0; sub(/^[[:space:]]*[^=]+=[[:space:]]*/, "", v); sub(/[[:space:]]+$/, "", v); print v
+    }
+  ' "$_SSH_JAIL"
+}
+
+_ssh_f2b_set() {
+  local key="$1" val="$2" tmp
+  [ -f "$_SSH_JAIL" ] || { err "找不到 $_SSH_JAIL"; return 1; }
+  tmp=$(mktemp)
+  awk -v k="$key" -v v="$val" '
+    BEGIN { inb=0; done=0 }
+    /^\[sshd\][[:space:]]*$/ { inb=1; print; next }
+    /^[[:space:]]*\[/ { inb=0 }
+    inb && !done && $0 ~ "^[[:space:]]*" k "[[:space:]]*=" { print k " = " v; done=1; next }
+    { print }
+    END { if (!done) print k " = " v }
+  ' "$_SSH_JAIL" > "$tmp"
+  cp "$tmp" "$_SSH_JAIL" && rm -f "$tmp"
+  systemctl restart fail2ban >/dev/null 2>&1
+  ok "已设置 $key = $val"
+}
+
+_ssh_f2b_menu() {
+  if ! command -v fail2ban-client >/dev/null 2>&1; then
+    step "Fail2Ban 防护"
+    info "当前未安装 Fail2Ban（防 SSH 暴力破解）"
+    if confirm "现在安装？"; then _ssh_f2b_install; fi
+    return 0
+  fi
+  local c
+  while true; do
+    step "Fail2Ban 防护管理"
+    info "服务状态：$(_ssh_f2b_status)"
+    dim "  最大重试 $(_ssh_f2b_get maxretry)  封禁 $(_ssh_f2b_get bantime)s  窗口 $(_ssh_f2b_get findtime)s"
+    echo
+    info "  1) 安装 / 重装"
+    info "  2) 启用 / 停止服务"
+    info "  3) 改最大重试次数（当前 $(_ssh_f2b_get maxretry)）"
+    info "  4) 改封禁时长 秒（当前 $(_ssh_f2b_get bantime)）"
+    info "  5) 改监测窗口 秒（当前 $(_ssh_f2b_get findtime)）"
+    info "  6) 查看最近封禁"
+    info "  7) 卸载 Fail2Ban"
+    info "  0) 返回"
+    if ! ask "  选择 [0-7]: " c; then echo; return 0; fi
+    case "$c" in
+      1) _ssh_f2b_install ;;
+      2) if fail2ban-client ping >/dev/null 2>&1; then
+           systemctl stop fail2ban >/dev/null 2>&1; warn "已停止"
+         else
+           systemctl start fail2ban >/dev/null 2>&1; ok "已启动"
+         fi ;;
+      3) local v; ask "  新值（回车取消）: " v || continue
+         [ -n "$v" ] && [[ "$v" =~ ^[0-9]+$ ]] && _ssh_f2b_set maxretry "$v" || warn "无效值" ;;
+      4) local v; ask "  新值 秒（回车取消）: " v || continue
+         [ -n "$v" ] && [[ "$v" =~ ^[0-9]+$ ]] && _ssh_f2b_set bantime "$v" || warn "无效值" ;;
+      5) local v; ask "  新值 秒（回车取消）: " v || continue
+         [ -n "$v" ] && [[ "$v" =~ ^[0-9]+$ ]] && _ssh_f2b_set findtime "$v" || warn "无效值" ;;
+      6) step "最近封禁（sshd jail）"
+         if command -v fail2ban-client >/dev/null 2>&1 && fail2ban-client ping >/dev/null 2>&1; then
+           fail2ban-client status sshd 2>/dev/null | sed 's/^/  /'
+         else warn "服务未运行"; fi ;;
+      7) _ssh_f2b_uninstall && return 0 ;;
+      0|'') return 0 ;;
+      *) err "无效选项：$c" ;;
+    esac
+    echo
+  done
+}
+
+# ---------- 密码登录开关 ----------
+_ssh_toggle_password() {
+  step "密码登录开关"
+  local cur
+  cur=$(_ssh_get_val PasswordAuthentication yes)
+  info "当前密码登录：${CYAN}${cur}${NC}"
+  local c
+  if [ "${cur,,}" = no ]; then
+    if ! _ssh_confirm_no "要启用密码登录吗？"; then warn "已取消"; return 0; fi
+    _ssh_set_val PasswordAuthentication yes
+    _ssh_set_val PubkeyAuthentication yes
+    if _ssh_restart; then
+      ok "密码登录已启用"
+      if confirm "要为当前用户 ($(whoami)) 设置密码吗？"; then passwd "$(whoami)"; fi
+    else
+      err "配置已写入但 sshd 重启失败，请用控制台检查"
+    fi
+  else
+    warn "禁用密码登录前，务必确认密钥登录可用，否则会锁死！"
+    if ! _ssh_confirm_no "确认禁用密码登录？"; then warn "已取消"; return 0; fi
+    _ssh_set_val PasswordAuthentication no
+    _ssh_set_val ChallengeResponseAuthentication no
+    _ssh_set_val KbdInteractiveAuthentication no
+    if _ssh_restart; then
+      ok "密码登录已禁用，现在只能密钥登录"
+    else
+      err "配置已写入但 sshd 重启失败，切勿断开当前连接！"
+    fi
+  fi
+}
+
+# 读 sshd 参数生效值（sshd -T 优先，再读配置文件）
+_ssh_get_val() {
+  local key="$1" def="$2" bin="" v=""
+  if command -v sshd >/dev/null 2>&1; then bin=sshd
+  elif [ -x /usr/sbin/sshd ]; then bin=/usr/sbin/sshd; fi
+  [ -n "$bin" ] && v=$("$bin" -T 2>/dev/null | awk -v k="$key" 'tolower($1)==tolower(k){x=$2} END{print x}')
+  [ -z "$v" ] && [ -f "$_SSH_DROPIN" ] && \
+    v=$(grep -iE "^[[:space:]]*${key}[[:space:]]+" "$_SSH_DROPIN" 2>/dev/null | tail -1 | awk '{print $2}')
+  [ -z "$v" ] && [ -f "$_SSH_MAIN" ] && \
+    v=$(grep -iE "^[[:space:]]*${key}[[:space:]]+" "$_SSH_MAIN" 2>/dev/null | tail -1 | awk '{print $2}')
+  echo "${v:-$def}"
+}
+
+# 写任意 sshd 参数（复用端口那套 drop-in / 主文件逻辑）
+_ssh_set_val() {
+  local param="$1" value="$2" use_dir=0 conf tmp
+  if [ -d "$_SSH_DIR" ] && grep -qiE '^[[:space:]]*Include[[:space:]]+.*sshd_config\.d' "$_SSH_MAIN" 2>/dev/null; then
+    use_dir=1
+  fi
+  if [ "$use_dir" = 1 ]; then
+    _ssh_comment_param "$param" "$_SSH_MAIN"
+    for conf in "$_SSH_DIR"/*.conf; do
+      [ -f "$conf" ] || continue
+      [ "$conf" = "$_SSH_DROPIN" ] && continue
+      _ssh_comment_param "$param" "$conf"
+    done
+    [ ! -f "$_SSH_DROPIN" ] && : > "$_SSH_DROPIN"
+    sed -i -E "/^[[:space:]]*#?[[:space:]]*(${param})[[:space:]=]/d" "$_SSH_DROPIN"
+    echo "${param} ${value}" >> "$_SSH_DROPIN"
+  else
+    [ -f "$_SSH_MAIN" ] || { err "找不到 $_SSH_MAIN"; return 1; }
+    tmp=$(mktemp)
+    awk -v p="$param" -v v="$value" '
+      BEGIN { inm=0; ins=0 }
+      tolower($0) ~ /^[[:space:]]*match[[:space:]]/ {
+        if (!ins) { print p " " v; ins=1 }
+        inm=1
+      }
+      !inm && $0 ~ ("^[[:space:]]*#?[[:space:]]*" p "[[:space:]=]") { next }
+      { print }
+      END { if (!ins) print p " " v }
+    ' "$_SSH_MAIN" > "$tmp"
+    [ -s "$tmp" ] && cp "$tmp" "$_SSH_MAIN"
+    rm -f "$tmp"
+  fi
+}
+
+# 扫出有效公钥行：全局数组 行号/类型/标记
+declare -a _SSH_KEY_LINE=() _SSH_KEY_TYPE=() _SSH_KEY_META=()
+_ssh_key_scan() {
+  _SSH_KEY_LINE=(); _SSH_KEY_TYPE=(); _SSH_KEY_META=()
+  [ -f "$_SSH_AUTH" ] || return 0
+  local n=0 row type meta
+  while IFS= read -r row; do
+    n=$((n + 1))
+    type=$(printf '%s\n' "$row" | awk '{for(i=1;i<=NF;i++) if($i ~ /^(ssh-|ecdsa-|sk-)/){print $i; exit}}')
+    [ -z "$type" ] && continue
+    meta=$(printf '%s\n' "$row" | grep -oE '\[[^]]+\]' | tail -1)
+    [ -z "$meta" ] && meta='(未标记)'
+    _SSH_KEY_LINE+=("$n"); _SSH_KEY_TYPE+=("$type"); _SSH_KEY_META+=("$meta")
+  done < "$_SSH_AUTH"
+}
+
+# 追加公钥：保留 option 前缀、按 base64 主体去重、带时间戳标记
+_ssh_key_append() {
+  local content="$1" tag="$2" auth="$_SSH_AUTH" ts
+  ts=$(date '+%Y-%m-%d %H:%M:%S')
+  mkdir -p "$(dirname "$auth")" && chmod 700 "$(dirname "$auth")"
+  touch "$auth" && chmod 600 "$auth"
+  [ -s "$auth" ] && [ -n "$(tail -c1 "$auth" 2>/dev/null)" ] && echo >> "$auth"
+  local added=0 dup=0 line core b64
+  while IFS= read -r line; do
+    [ -z "$line" ] && continue
+    line=$(printf '%s\n' "$line" | sed 's/[[:space:]]*$//')
+    core=$(printf '%s\n' "$line" | awk '{
+      for(i=1;i<=NF;i++){
+        if($i ~ /^(ssh-|ecdsa-|sk-)/){
+          for(j=1;j<=i+1 && j<=NF;j++) printf "%s%s", $j, (j<i+1?" ":"")
+          print ""; exit
+        }
+      }
+    }')
+    [ -z "$core" ] && continue
+    b64=$(printf '%s\n' "$core" | awk '{print $NF}')
+    if grep -qF "$b64" "$auth" 2>/dev/null; then dup=$((dup+1)); continue; fi
+    printf '%s [%s|%s]\n' "$core" "$ts" "$tag" >> "$auth"
+    added=$((added+1))
+  done <<< "$content"
+  chmod 600 "$auth"
+  ok "已添加 $added 把公钥"$([ "$dup" -gt 0 ] && printf "，跳过重复 $dup 把")
+}
+
+_ssh_key_del_line() {
+  local lineno="$1" tmp
+  tmp=$(mktemp)
+  awk -v n="$lineno" 'NR!=n' "$_SSH_AUTH" > "$tmp" && cp "$tmp" "$_SSH_AUTH"
+  rm -f "$tmp"; chmod 600 "$_SSH_AUTH"
+}
+
+_ssh_keys_menu() {
+  step "SSH 密钥管理"
+  _ssh_key_scan
+  local n=${#_SSH_KEY_LINE[@]} i
+  if [ "$n" -eq 0 ]; then
+    warn "当前没有任何有效公钥（$_SSH_AUTH）"
+  else
+    info "当前有 $n 把公钥："
+    for ((i=0; i<n; i++)); do
+      printf '  %s[%s]%s %-10s %s\n' "$CYAN" "${_SSH_KEY_LINE[$i]}" "$NC" \
+        "${_SSH_KEY_TYPE[$i]}" "${_SSH_KEY_META[$i]}"
+    done
+  fi
+  echo
+  info "  1) 添加公钥"
+  info "  2) 删除指定公钥"
+  info "  3) 清空全部公钥"
+  info "  0) 返回"
+  local c
+  if ! ask "  选择 [0-3]: " c; then echo; return 0; fi
+  case "$c" in
+    1)
+      step "添加公钥"
+      info "一行一把公钥，粘贴完输入一个空行结束："
+      local line content="" k
+      for ((k=0; k<50; k++)); do
+        ask "  > " line || break
+        [ -z "$line" ] && break
+        content+="$line"$'\n'
+      done
+      [ -z "$content" ] && { warn "没有输入内容"; return 0; }
+      local src
+      ask "  备注来源（回车 = 手动添加）: " src || return 0
+      [ -z "$src" ] && src="手动添加"
+      _ssh_key_append "$content" "$src"
+      ;;
+    2)
+      [ "$n" -eq 0 ] && { warn "没有可删除的公钥"; return 0; }
+      local idx found=0 j
+      ask "  输入要删除的序号（回车取消）: " idx || return 0
+      [ -z "$idx" ] && return 0
+      for ((j=0; j<n; j++)); do
+        [ "${_SSH_KEY_LINE[$j]}" = "$idx" ] && { found=1; break; }
+      done
+      [ "$found" -eq 0 ] && { err "序号 $idx 不存在"; return 0; }
+      if _ssh_confirm_no "确认删除第 $idx 行公钥？"; then
+        _ssh_key_del_line "${_SSH_KEY_LINE[$j]}" && ok "已删除"
+      fi
+      ;;
+    3)
+      [ "$n" -eq 0 ] && { warn "没有可清空的公钥"; return 0; }
+      if confirm_explicit "确认清空全部公钥？清空后可能再也无法登录（请输入 yes）"; then
+        : > "$_SSH_AUTH"; chmod 600 "$_SSH_AUTH"; ok "已清空全部公钥"
+      fi
+      ;;
+    0|'') return 0 ;;
+    *) err "无效选项：$c" ;;
+  esac
+}
+
+_ssh_port_menu() {
+  step "修改 SSH 端口"
+  local cur np fw=0 ok_port=0
+  cur=$(_ssh_get_port)
+  info "当前 SSH 端口：$CYAN$cur$NC"
+  if [ -n "${SSH_CLIENT:-}" ] || [ -n "${SSH_TTY:-}" ]; then
+    warn "检测到远程 SSH 会话：改完请先用新终端验证，别关当前窗口"
+  fi
+  if ! ask "  新端口 (1-65535，回车取消): " np; then echo; return 0; fi
+  [ -z "$np" ] && { info "已取消"; return 0; }
+  case "$np" in *[!0-9]*) err "端口必须是纯数字"; return 0 ;; esac
+  [ "$np" -lt 1 ] || [ "$np" -gt 65535 ] && { err "端口范围 1-65535"; return 0; }
+  [ "$np" = "$cur" ] && { warn "与当前端口相同，无需修改"; return 0; }
+  if ! _ssh_port_free "$np"; then err "端口 $np 已被占用，请换一个"; return 0; fi
+  if ! _ssh_confirm_no "确认把 SSH 端口从 $cur 改为 $np？"; then warn "已取消"; return 0; fi
+
+  _ssh_fw_open "$np" && fw=1
+  if ! _ssh_set_port "$np"; then
+    [ "$fw" -eq 1 ] && _ssh_fw_close "$np"
+    return 0
+  fi
+  if _ssh_restart; then
+    if _ssh_wait_port "$np"; then ok_port=1; else err "SSH 已重启，但 $np 未监听"; fi
+  fi
+
+  if [ "$ok_port" -eq 1 ]; then
+    ok "SSH 端口已改为 $np"
+    warn "云服务器请到安全组放行 TCP $np，否则会连不上"
+  else
+    warn "改端口失败，正在自动回滚到 $cur ..."
+    _ssh_set_port "$cur"
+    [ "$fw" -eq 1 ] && _ssh_fw_close "$np"
+    if _ssh_restart && _ssh_wait_port "$cur"; then
+      warn "已回滚到 $cur，当前连接应该安全"
+    else
+      err "回滚也失败！请立即用 VNC/控制台把 $_SSH_MAIN 的 Port 改回 $cur 后重启 sshd"
+    fi
+  fi
+}
+
 act_keysh() {
-  step "key.sh —— SSH 安全加固（密钥登录 / 端口 / 防爆破）"
-  warn "此脚本会修改 SSH 配置，请务必先确认新的登录方式可用再断开当前连接"
-  if ! confirm "确认继续？"; then warn "已取消"; return 0; fi
-  run_remote "key.sh" \
-    "https://raw.githubusercontent.com/BeacherZ/key.sh/main/key.sh?$(date +%s)" \
-    bash
+  step "SSH 加固（内置）—— 不依赖任何外部脚本"
+  local port pwdauth keys n
+  port=$(_ssh_get_port)
+  pwdauth=$(_ssh_get_val PasswordAuthentication yes)
+  _ssh_key_scan; n=${#_SSH_KEY_LINE[@]}
+  dim "  端口 $port   密码登录 $pwdauth   公钥 $n 把   Fail2Ban $(_ssh_f2b_status)"
+  if [ -n "${SSH_CLIENT:-}" ] || [ -n "${SSH_TTY:-}" ]; then
+    warn "当前为远程 SSH 会话，改动后请用新终端验证再关旧窗口"
+  fi
+  echo
+  local c
+  while true; do
+    info "  1) 密钥管理（添加 / 查看 / 删除）"
+    info "  2) 密码登录开关"
+    info "  3) Fail2Ban 防暴破"
+    info "  4) 修改 SSH 端口"
+    info "  0) 返回工具箱"
+    if ! ask "  选择 [0-4]: " c; then echo; return 0; fi
+    case "$c" in
+      1) _ssh_keys_menu ;;
+      2) _ssh_toggle_password ;;
+      3) _ssh_f2b_menu ;;
+      4) _ssh_port_menu ;;
+      0|'') return 0 ;;
+      *) err "无效选项：$c" ;;
+    esac
+    echo
+  done
 }
 
 act_embyproxy() {
@@ -2464,7 +3091,7 @@ menu() {
   printf '  %s%2s)%s  BBR v3 优化脚本\n' "$CYAN$BOLD" "2" "$NC"
   printf '  %s%2s)%s  TCP 调优\n' "$CYAN$BOLD" "3" "$NC"
   printf '  %s%2s)%s  BBRv3 内核\n' "$CYAN$BOLD" "4" "$NC"
-  printf '  %s%2s)%s  SSH 安全配置脚本\n' "$CYAN$BOLD" "5" "$NC"
+  printf '  %s%2s)%s  SSH 加固（内置）\n' "$CYAN$BOLD" "5" "$NC"
   printf '  %s%2s)%s  WARP (warp-go)\n' "$CYAN$BOLD" "6" "$NC"
   printf '  %s%2s)%s  IPv6 管理\n' "$CYAN$BOLD" "7" "$NC"
   printf '  %s%2s)%s  Docker 安装\n' "$CYAN$BOLD" "8" "$NC"
@@ -2536,7 +3163,7 @@ VPS 常用工具箱
   tunenet       net-tcp-tune 调优
   tcpfit        tcpfit 调优
   bbrv3         BBRv3 内核（byJoey/Actions-bbr-v3，装内核）
-  key           SSH 加固 (key.sh)
+  key           SSH 加固（内置：密钥/密码开关/Fail2Ban/改端口）
   emby          emby-rp —— Emby HTTPS 反代（Caddy/Nginx，含前后端分离）
   lite          Komari Lite Agent
   nodequality   NodeQuality 测评
