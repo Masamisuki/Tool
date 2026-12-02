@@ -16,7 +16,7 @@
 # ==============================================================================
 set -uo pipefail
 
-VERSION="3.43"
+VERSION="3.44"
 
 # 安装后的命令名
 CMD_NAME="qc"
@@ -628,7 +628,8 @@ _ssh_set_port() {
 
 # 语法检查 + 重启 sshd；改端口时屏蔽 ssh.socket，否则 systemd 会忽略 Port
 _ssh_restart() {
-  local bin="" unit="" rc=1
+  # 参数 $1=1 时跳过 ssh.socket 屏蔽（一键卸载恢复时要 unmask，不能再屏蔽回去）
+  local skip_mask="${1:-0}" bin="" unit="" rc=1
   if command -v sshd >/dev/null 2>&1; then bin=sshd
   elif [ -x /usr/sbin/sshd ]; then bin=/usr/sbin/sshd; fi
   if [ -n "$bin" ] && ! "$bin" -t; then
@@ -638,7 +639,7 @@ _ssh_restart() {
   case "$(_ssh_init)" in
     systemd)
       # ssh.socket 会忽略 sshd_config 里的 Port，改端口必须先屏蔽它
-      if systemctl list-unit-files 2>/dev/null | grep -qi 'ssh.socket'; then
+      if [ "$skip_mask" != 1 ] && systemctl list-unit-files 2>/dev/null | grep -qi 'ssh.socket'; then
         dim "  检测到 ssh.socket，正在屏蔽以避免忽略 Port（恢复用 systemctl unmask ssh.socket）"
         systemctl stop ssh.socket >/dev/null 2>&1
         systemctl disable ssh.socket >/dev/null 2>&1
@@ -1177,6 +1178,133 @@ _ssh_port_menu() {
   fi
 }
 
+# ---------- 卸载 / 恢复原状 ----------
+# 说明：本工具没有改动前的逐字节备份，恢复采用"回到安全默认"策略（端口22/密码登录开），
+# 目标是可登录，而非精确到加固前的每一个字节。公钥默认不删，避免把自己锁在外面。
+
+# 静默卸载 Fail2Ban（含配置与数据库），供一键恢复调用；交互版见 _ssh_f2b_uninstall
+_ssh_f2b_purge_quiet() {
+  command -v fail2ban-client >/dev/null 2>&1 || { dim "  Fail2Ban 未安装，跳过"; return 0; }
+  local mgr; mgr=$(_ssh_pkg_mgr)
+  systemctl stop fail2ban >/dev/null 2>&1
+  systemctl disable fail2ban >/dev/null 2>&1
+  case "$mgr" in
+    apt)  DEBIAN_FRONTEND=noninteractive apt-get purge -y -qq fail2ban python3-systemd >/dev/null 2>&1
+          apt-get autoremove -y --purge >/dev/null 2>&1 ;;
+    dnf|yum)  $mgr remove -y fail2ban >/dev/null 2>&1 ;;
+    apk)  apk del fail2ban >/dev/null 2>&1 ;;
+    zypper) zypper --non-interactive remove fail2ban >/dev/null 2>&1 ;;
+  esac
+  hash -r 2>/dev/null
+  command -v fail2ban-client >/dev/null 2>&1 && dpkg --purge --force-all fail2ban >/dev/null 2>&1 || true
+  rm -f /usr/bin/fail2ban-client /usr/bin/fail2ban-server /usr/local/bin/fail2ban-* 2>/dev/null
+  rm -rf /var/lib/dpkg/info/fail2ban.* 2>/dev/null
+  rm -rf /etc/fail2ban /var/lib/fail2ban
+  ok "Fail2Ban 已卸载（含配置与数据库）"
+}
+
+# 恢复 SSH 端口为 22：先撤销本工具开的端口放行，再解屏蔽 socket，写回 22 并验证
+_ssh_restore_port() {
+  step "恢复 SSH 端口为 22"
+  local cur; cur=$(_ssh_get_port)
+  info "当前端口：$CYAN$cur$NC  →  将恢复为 22"
+  [ "$cur" = 22 ] && { ok "端口已经是 22，无需恢复"; return 0; }
+  if ! _ssh_confirm_no "确认把端口恢复为 22？"; then warn "已取消"; return 0; fi
+  _ssh_fw_close "$cur"
+  _ssh_set_port 22
+  if systemctl list-unit-files 2>/dev/null | grep -qi 'ssh.socket'; then
+    systemctl unmask ssh.socket >/dev/null 2>&1 || true
+  fi
+  if _ssh_restart 1 && _ssh_wait_port 22; then
+    ok "端口已恢复为 22"
+    warn "请用 22 端口重新连接（当前已建立的会话不受影响）"
+  else
+    err "恢复失败：sshd 未在 22 监听，请用 VNC/控制台检查 $_SSH_MAIN"
+  fi
+}
+
+# 恢复密码登录为 yes（撤销"禁用密码登录"）
+_ssh_restore_password() {
+  step "恢复密码登录"
+  local cur; cur=$(_ssh_get_val PasswordAuthentication yes)
+  info "当前密码登录：$CYAN$cur$NC  →  将恢复为 yes"
+  [ "${cur,,}" = yes ] && { ok "密码登录已开启，无需恢复"; return 0; }
+  if ! _ssh_confirm_no "确认恢复密码登录（PasswordAuthentication yes）？"; then warn "已取消"; return 0; fi
+  _ssh_set_val PasswordAuthentication yes
+  _ssh_set_val PubkeyAuthentication yes
+  _ssh_set_val KbdInteractiveAuthentication yes
+  if _ssh_restart 1; then
+    ok "密码登录已恢复"
+    warn "若当前用户没有密码，请另开终端执行 passwd $(whoami) 设置后再断开"
+  else
+    err "配置已写入但 sshd 重启失败，请用控制台检查"
+  fi
+}
+
+# 删除本工具导入的公钥：靠 _ssh_key_append 写的时间戳标记 [YYYY-MM-DD HH:MM:SS|标签] 识别
+_ssh_key_del_toolmark() {
+  step "删除本工具导入的公钥"
+  local auth="$_SSH_AUTH" tmp marked removed
+  [ -f "$auth" ] || { warn "没有公钥文件 $_SSH_AUTH"; return 0; }
+  marked=$(grep -cE '\[[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2}\|' "$auth" 2>/dev/null || echo 0)
+  [ "${marked:-0}" -eq 0 ] && { warn "没有发现本工具导入的公钥"; return 0; }
+  warn "将删除 $marked 把带本工具标记的公钥（其余公钥保留）"
+  if ! confirm_explicit "确认删除？请输入 yes"; then warn "已取消"; return 0; fi
+  tmp=$(mktemp)
+  grep -vE '\[[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2}\|' "$auth" > "$tmp" || true
+  removed=$(( $(wc -l < "$auth") - $(wc -l < "$tmp") ))
+  cp "$tmp" "$auth"; rm -f "$tmp"; chmod 600 "$auth"
+  ok "已删除 $removed 把公钥"
+  warn "若这曾是你的唯一登录方式且密码登录未开，你将无法再 SSH 登录"
+}
+
+# 一键恢复：Fail2Ban + 端口 + 密码登录 + 解屏蔽 socket，不删公钥（防锁死）
+_ssh_uninstall_all() {
+  step "一键恢复原状"
+  warn "将依次：卸载 Fail2Ban → 端口恢复 22 → 恢复密码登录 → 解除 ssh.socket 屏蔽"
+  warn "不会删除公钥（防止把自己锁在外面）；如需删除请用下一级菜单第 4 项"
+  if ! _ssh_confirm_no "确认执行一键恢复？"; then warn "已取消"; return 0; fi
+  _ssh_f2b_purge_quiet
+  _ssh_set_port 22
+  _ssh_set_val PasswordAuthentication yes
+  _ssh_set_val PubkeyAuthentication yes
+  if systemctl list-unit-files 2>/dev/null | grep -qi 'ssh.socket'; then
+    systemctl unmask ssh.socket >/dev/null 2>&1 || true
+    dim "  已解除 ssh.socket 屏蔽"
+  fi
+  if _ssh_restart 1 && _ssh_wait_port 22; then
+    ok "一键恢复完成：端口 22、密码登录开启、Fail2Ban 已卸载"
+    warn "请用 22 端口 + 密码/密钥重新登录确认后再断开当前会话"
+  else
+    err "恢复后 sshd 未在 22 监听，请用 VNC/控制台检查 $_SSH_MAIN"
+  fi
+}
+
+_ssh_uninstall_menu() {
+  step "卸载 / 恢复原状（撤销本工具的加固）"
+  warn "恢复操作改的是登录通道，可能让当前连接失效，请确认你仍能登录后再动手"
+  local c
+  while true; do
+    info "  1) 恢复 SSH 端口为 22"
+    info "  2) 恢复密码登录为 yes"
+    info "  3) 卸载 Fail2Ban（含配置与数据库）"
+    info "  4) 删除本工具导入的公钥"
+    info "  5) 一键全部恢复（1+2+3，不删公钥以防锁死）"
+    info "  0) 返回"
+    if ! ask "  选择 [0-5]: " c; then echo; return 0; fi
+    case "$c" in
+      1) _ssh_restore_port ;;
+      2) _ssh_restore_password ;;
+      3) _ssh_f2b_uninstall ;;
+      4) _ssh_key_del_toolmark ;;
+      5) _ssh_uninstall_all ;;
+      0|'') return 0 ;;
+      *) err "无效选项：$c" ;;
+    esac
+    echo
+  done
+}
+
 act_keysh() {
   step "SSH 加固（内置）—— 不依赖任何外部脚本"
   local port pwdauth keys n
@@ -1194,13 +1322,15 @@ act_keysh() {
     info "  2) 密码登录开关"
     info "  3) Fail2Ban 防暴破"
     info "  4) 修改 SSH 端口"
+    info "  5) 卸载 / 恢复原状"
     info "  0) 返回工具箱"
-    if ! ask "  选择 [0-4]: " c; then echo; return 0; fi
+    if ! ask "  选择 [0-5]: " c; then echo; return 0; fi
     case "$c" in
       1) _ssh_keys_menu ;;
       2) _ssh_toggle_password ;;
       3) _ssh_f2b_menu ;;
       4) _ssh_port_menu ;;
+      5) _ssh_uninstall_menu ;;
       0|'') return 0 ;;
       *) err "无效选项：$c" ;;
     esac
