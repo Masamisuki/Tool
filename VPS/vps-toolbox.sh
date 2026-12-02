@@ -16,7 +16,7 @@
 # ==============================================================================
 set -uo pipefail
 
-VERSION="3.46"
+VERSION="3.47"
 
 # 安装后的命令名
 CMD_NAME="qc"
@@ -1037,28 +1037,59 @@ _ssh_key_del_line() {
   rm -f "$tmp"; chmod 600 "$_SSH_AUTH"
 }
 
+# 从 GitHub 用户名拉公钥：先走 .keys 纯文本端点，偶发 404/网络波动时回退 GitHub API
+# 用法: _ssh_gh_keys <用户名> <输出文件>；成功 0 并写入公钥，失败 1
+_ssh_gh_keys() {
+  local user="$1" out="$2" tmp nkeys=0
+  # 主端点：https://github.com/<user>.keys，一行一把
+  if fetch "https://github.com/${user}.keys" "$out" \
+     && ! head -c 512 "$out" | grep -qiE '<!DOCTYPE|<html|404: Not Found' \
+     && nkeys=$(grep -cE '^(ssh-|ecdsa-|sk-)' "$out" 2>/dev/null) \
+     && [ "${nkeys:-0}" -gt 0 ]; then
+    return 0
+  fi
+  # 回退：REST API 的 JSON 里抽 "key" 字段（.keys 偶发 404 时用）
+  tmp=$(mktemp)
+  if fetch "https://api.github.com/users/${user}/keys" "$tmp" \
+     && grep -q '"key"' "$tmp"; then
+    grep -oE '"key"[[:space:]]*:[[:space:]]*"[^"]+"' "$tmp" \
+      | sed -E 's/.*"key"[[:space:]]*:[[:space:]]*"([^"]+)"/\1/' > "$out"
+    nkeys=$(grep -cE '^(ssh-|ecdsa-|sk-)' "$out" 2>/dev/null)
+    rm -f "$tmp"
+    [ "${nkeys:-0}" -gt 0 ] && return 0
+  fi
+  rm -f "$tmp"
+  return 1
+}
+
 # 从 GitHub 拉取某用户的全部公钥并批量导入（复用 append 的去重逻辑）
 # .keys 端点返回纯公钥文本，每行一把；也接受用户直接贴完整 URL
 _ssh_key_from_github() {
   step "从 GitHub 拉取公钥"
-  local input url tmp content nkeys
+  local input url tmp content nkeys user=""
   ask "  GitHub 用户名或完整 .keys 链接: " input || { echo; return 0; }
   [ -z "$input" ] && { warn "没有输入"; return 0; }
   case "$input" in
     http://*|https://*) url="$input" ;;
     */*)  url="https://github.com/${input}" ;;                 # 已是 user/... 形式
-    *)    url="https://github.com/${input}.keys" ;;            # 纯用户名
+    *)    user="$input"; url="https://github.com/${input}.keys" ;;  # 纯用户名
   esac
   # 没带 .keys 又不是完整链接时补上（避免拉到 HTML 主页）
   case "$url" in *.keys) ;; *) url="${url%/}.keys" ;; esac
   dim "  拉取 $url"
   tmp=$(mktemp)
-  if ! fetch "$url" "$tmp"; then
-    err "拉取失败（用户名不存在 / 网络不通 / 被墙）"; rm -f "$tmp"; return 0
+  if [ -n "$user" ]; then
+    # 纯用户名：.keys 偶发 404 时自动回退 API，别急着判"账号无公钥"
+    if ! _ssh_gh_keys "$user" "$tmp"; then
+      err "拉取失败（网络不通 / 被墙 / API 也拿不到），请稍后重试或改用本地文件/raw 链接"
+      rm -f "$tmp"; return 0
+    fi
+  elif ! fetch "$url" "$tmp"; then
+    err "拉取失败（链接失效 / 网络不通 / 被墙）"; rm -f "$tmp"; return 0
   fi
   # 校验：内容里至少有一行是 ssh-/ecdsa-/sk- 开头的公钥，且不是 HTML 错误页
   if head -c 512 "$tmp" | grep -qiE '<!DOCTYPE|<html|404: Not Found'; then
-    err "拉到的是错误页，不是公钥（用户名可能不存在或该账号无公钥）"; rm -f "$tmp"; return 0
+    err "拉到的是错误页，不是公钥"; rm -f "$tmp"; return 0
   fi
   nkeys=$(grep -cE '^(ssh-|ecdsa-|sk-)' "$tmp" 2>/dev/null)
   if [ "${nkeys:-0}" -eq 0 ]; then
@@ -1333,7 +1364,7 @@ _ssh_key_init_help() {
 注意:
   · --reset-keys 直接清空，不备份；请确认密钥来源可靠
   · 先拉取并校验公钥成功，才会清空/改写本机，拉失败则整体不改动
-  · GitHub .keys 返回 404 = 该账号未添加 SSH 公钥，请改用本地文件或 raw 链接
+  · GitHub .keys 偶发 404 会自动回退 API 重试；两条路都不通才报错，可改用本地文件或 raw 链接
   · 改端口后请用新端口重新登录验证，云服务器记得放行安全组
 HELP
 }
@@ -1399,8 +1430,9 @@ act_key_init() {
         url="https://github.com/${src}.keys"; tag="GitHub:$src"
         step "拉取 GitHub 公钥：$url"
         tmp=$(mktemp)
-        if ! fetch "$url" "$tmp"; then
-          err "拉取失败：账号 $src 可能不存在，或未在 GitHub 设置里添加 SSH 公钥（.keys 端点 404）"
+        # .keys 偶发 404 时自动回退 API；都拿不到再报错，不误判成"账号没公钥"
+        if ! _ssh_gh_keys "$src" "$tmp"; then
+          err "拉取失败：网络不通 / 被墙 / $src 不存在或 API 也拿不到公钥，请稍后重试"
           dim "  可改用本地文件路径或 gist / 仓库 raw 链接作为来源"
           rm -f "$tmp"; return 1
         fi
