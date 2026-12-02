@@ -16,7 +16,7 @@
 # ==============================================================================
 set -uo pipefail
 
-VERSION="3.47"
+VERSION="3.48"
 
 # 安装后的命令名
 CMD_NAME="qc"
@@ -822,6 +822,7 @@ _ssh_f2b_uninstall() {
   command -v fail2ban-client >/dev/null 2>&1 && dpkg --purge --force-all fail2ban >/dev/null 2>&1 || true
   rm -f /usr/bin/fail2ban-client /usr/bin/fail2ban-server /usr/local/bin/fail2ban-* 2>/dev/null
   rm -rf /var/lib/dpkg/info/fail2ban.* 2>/dev/null
+  rm -f /var/log/fail2ban.log*
   if _ssh_confirm_no "是否同时删除配置和数据库（$_SSH_JAIL、/etc/fail2ban、/var/lib/fail2ban）？"; then
     rm -rf /etc/fail2ban /var/lib/fail2ban
     ok "已删除配置与数据库"
@@ -1212,6 +1213,40 @@ _ssh_port_menu() {
 # ---------- 卸载 / 恢复原状 ----------
 # 说明：本工具没有改动前的逐字节备份，恢复采用"回到安全默认"策略（端口22/密码登录开），
 # 目标是可登录，而非精确到加固前的每一个字节。公钥默认不删，避免把自己锁在外面。
+# 恢复会抹掉本工具留下的修改痕迹：① 删 (disabled by vpstoolbox) 注释标记行
+# ② drop-in 空了就删  ③ 目标参数直接写回主配置（Match 前），不建 drop-in、不打标记
+
+# 直接把参数写进主配置（Match 块之前），不建 drop-in、不打标记
+_ssh_write_main_direct() {
+  local param="$1" value="$2" tmp
+  [ -f "$_SSH_MAIN" ] || { err "找不到 $_SSH_MAIN"; return 1; }
+  tmp=$(mktemp)
+  awk -v p="$param" -v v="$value" '
+    BEGIN { inm=0; ins=0 }
+    tolower($0) ~ /^[[:space:]]*match[[:space:]]/ {
+      if (!ins) { print p " " v; ins=1 }
+      inm=1
+    }
+    !inm && $0 ~ ("^[[:space:]]*#?[[:space:]]*" p "[[:space:]=]") { next }
+    { print }
+    END { if (!ins) print p " " v }
+  ' "$_SSH_MAIN" > "$tmp"
+  [ -s "$tmp" ] && cp "$tmp" "$_SSH_MAIN"
+  rm -f "$tmp"
+}
+
+# 单项零残留恢复：抹掉某参数的标记行/drop-in 行，直接写主配置目标值
+# 只动指定参数，不误伤其它（如单独恢复密码登录时不改端口）
+_ssh_restore_one() {
+  local param="$1" value="$2" f
+  for f in "$_SSH_MAIN" "$_SSH_DIR"/*.conf; do
+    [ -f "$f" ] || continue
+    sed -i -E "/^[[:space:]]*#[[:space:]]*${param}[[:space:]].*\(disabled by vpstoolbox\)[[:space:]]*$/d" "$f"
+  done
+  [ -f "$_SSH_DROPIN" ] && sed -i -E "/^[[:space:]]*#?[[:space:]]*${param}[[:space:]=]/d" "$_SSH_DROPIN"
+  [ -f "$_SSH_DROPIN" ] && [ ! -s "$_SSH_DROPIN" ] && rm -f "$_SSH_DROPIN"
+  _ssh_write_main_direct "$param" "$value"
+}
 
 # 静默卸载 Fail2Ban（含配置与数据库），供一键恢复调用；交互版见 _ssh_f2b_uninstall
 _ssh_f2b_purge_quiet() {
@@ -1231,6 +1266,7 @@ _ssh_f2b_purge_quiet() {
   rm -f /usr/bin/fail2ban-client /usr/bin/fail2ban-server /usr/local/bin/fail2ban-* 2>/dev/null
   rm -rf /var/lib/dpkg/info/fail2ban.* 2>/dev/null
   rm -rf /etc/fail2ban /var/lib/fail2ban
+  rm -f /var/log/fail2ban.log*
   ok "Fail2Ban 已卸载（含配置与数据库）"
 }
 
@@ -1242,7 +1278,7 @@ _ssh_restore_port() {
   [ "$cur" = 22 ] && { ok "端口已经是 22，无需恢复"; return 0; }
   if ! _ssh_confirm_no "确认把端口恢复为 22？"; then warn "已取消"; return 0; fi
   _ssh_fw_close "$cur"
-  _ssh_set_port 22
+  _ssh_restore_one Port 22
   if systemctl list-unit-files 2>/dev/null | grep -qi 'ssh.socket'; then
     systemctl unmask ssh.socket >/dev/null 2>&1 || true
   fi
@@ -1261,9 +1297,9 @@ _ssh_restore_password() {
   info "当前密码登录：$CYAN$cur$NC  →  将恢复为 yes"
   [ "${cur,,}" = yes ] && { ok "密码登录已开启，无需恢复"; return 0; }
   if ! _ssh_confirm_no "确认恢复密码登录（PasswordAuthentication yes）？"; then warn "已取消"; return 0; fi
-  _ssh_set_val PasswordAuthentication yes
-  _ssh_set_val PubkeyAuthentication yes
-  _ssh_set_val KbdInteractiveAuthentication yes
+  _ssh_restore_one PasswordAuthentication yes
+  _ssh_restore_one PubkeyAuthentication yes
+  _ssh_restore_one KbdInteractiveAuthentication yes
   if _ssh_restart 1; then
     ok "密码登录已恢复"
     warn "若当前用户没有密码，请另开终端执行 passwd $(whoami) 设置后再断开"
@@ -1296,9 +1332,13 @@ _ssh_uninstall_all() {
   warn "不会删除公钥（防止把自己锁在外面）；如需删除请用下一级菜单第 4 项"
   if ! _ssh_confirm_no "确认执行一键恢复？"; then warn "已取消"; return 0; fi
   _ssh_f2b_purge_quiet
-  _ssh_set_port 22
-  _ssh_set_val PasswordAuthentication yes
-  _ssh_set_val PubkeyAuthentication yes
+  # 撤销加固时开的防火墙端口（单项恢复有这步，一键之前漏了）
+  local cur; cur=$(_ssh_get_port)
+  [ "$cur" != 22 ] && _ssh_fw_close "$cur"
+  _ssh_restore_one Port 22
+  _ssh_restore_one PasswordAuthentication yes
+  _ssh_restore_one PubkeyAuthentication yes
+  _ssh_restore_one KbdInteractiveAuthentication yes
   if systemctl list-unit-files 2>/dev/null | grep -qi 'ssh.socket'; then
     systemctl unmask ssh.socket >/dev/null 2>&1 || true
     dim "  已解除 ssh.socket 屏蔽"
