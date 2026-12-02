@@ -16,7 +16,7 @@
 # ==============================================================================
 set -uo pipefail
 
-VERSION="3.38"
+VERSION="3.39"
 
 # 安装后的命令名
 CMD_NAME="qc"
@@ -242,8 +242,20 @@ _ca_ok() {
     || [ -f /etc/ssl/cert.pem ]
 }
 
+# 探测 apt/dpkg 前端锁被谁占用（返回进程信息，空表示没占用）
+_apt_lock_holder() {
+  if command -v fuser >/dev/null 2>&1; then
+    local pid
+    for pid in $(fuser /var/lib/dpkg/lock-frontend /var/lib/dpkg/lock 2>/dev/null); do
+      ps -p "$pid" -o pid=,comm=,args= 2>/dev/null
+    done
+  else
+    ps -eo pid=,comm=,args= 2>/dev/null | grep -E 'apt-get|apt |dpkg|unattended-upgrade' | grep -v grep
+  fi
+}
+
 act_deps() {
-  local missing="" c
+  local missing="" c rc=0 still_missing=""
   step "安装基础依赖：sudo curl wget ca-certificates"
   for c in sudo curl wget; do
     command -v "$c" >/dev/null 2>&1 || missing="$missing $c"
@@ -251,18 +263,40 @@ act_deps() {
   if [ -z "$missing" ] && _ca_ok; then ok "所需命令都已存在"; return 0; fi
   [ -n "$missing" ] && info "缺少:$missing"
   _ca_ok || info "缺少: ca-certificates（缺了它所有 https 下载都会失败）"
-  if   command -v apt-get >/dev/null 2>&1; then apt-get update -y && apt-get install -y $missing ca-certificates
-  elif command -v dnf     >/dev/null 2>&1; then dnf install -y $missing ca-certificates
-  elif command -v yum     >/dev/null 2>&1; then yum install -y $missing ca-certificates
-  elif command -v apk     >/dev/null 2>&1; then apk add --no-cache $missing ca-certificates
-  elif command -v pacman  >/dev/null 2>&1; then pacman -Sy --noconfirm $missing ca-certificates
-  elif command -v zypper  >/dev/null 2>&1; then zypper -n install $missing ca-certificates
+
+  # 装之前先探测包管理器锁：把 apt 原始报错翻译成可读提示，避免用户一头雾水
+  if command -v apt-get >/dev/null 2>&1; then
+    local holder
+    holder="$(_apt_lock_holder)"
+    if [ -n "$holder" ]; then
+      warn "检测到 apt 锁正被占用，另一个安装/更新进程可能在跑："
+      printf '%s\n' "$holder" | sed 's/^/      /'
+      info "常见来源：unattended-upgrades、另一处 apt 操作，或上次安装未结束。"
+      info "建议：确认不是卡死后等它结束再试；不要直接删锁文件（可能损坏系统）。"
+    fi
+  fi
+
+  if   command -v apt-get >/dev/null 2>&1; then apt-get update -y && apt-get install -y $missing ca-certificates; rc=$?
+  elif command -v dnf     >/dev/null 2>&1; then dnf install -y $missing ca-certificates; rc=$?
+  elif command -v yum     >/dev/null 2>&1; then yum install -y $missing ca-certificates; rc=$?
+  elif command -v apk     >/dev/null 2>&1; then apk add --no-cache $missing ca-certificates; rc=$?
+  elif command -v pacman  >/dev/null 2>&1; then pacman -Sy --noconfirm $missing ca-certificates; rc=$?
+  elif command -v zypper  >/dev/null 2>&1; then zypper -n install $missing ca-certificates; rc=$?
   else err "未识别的包管理器"; return 1; fi
+
+  # 安装后逐个复核：以命令是否真正就位为准，而不是包管理器的返回码
   for c in $missing; do
-    command -v "$c" >/dev/null 2>&1 && ok "$c 安装成功" || err "$c 仍然缺失"
+    if command -v "$c" >/dev/null 2>&1; then ok "$c 安装成功"; else err "$c 仍然缺失"; still_missing="$still_missing $c"; fi
   done
+  if ! _ca_ok; then err "ca-certificates 仍然缺失"; still_missing="$still_missing ca-certificates"; fi
+
   HAVE_CURL=0; command -v curl >/dev/null 2>&1 && HAVE_CURL=1
   HAVE_WGET=0; command -v wget >/dev/null 2>&1 && HAVE_WGET=1
+
+  # 关键修复：只要有依赖没就位就返回 1，让 act_bootstrap 报"部分完成"而不是"完成"
+  [ -n "$still_missing" ] && return 1
+  [ "$rc" -ne 0 ] && return 1
+  return 0
 }
 
 act_timezone() {
@@ -321,6 +355,9 @@ act_bootstrap() {
   echo
   if [ -n "$failed" ]; then
     warn "基础初始化部分完成，未完成：${failed# }"
+    case "$failed" in
+      *依赖*) info "依赖装不齐会卡住后续所有下载功能，等 apt 释放后重跑菜单 1 即可" ;;
+    esac
   else
     ok "基础初始化完成"
   fi
