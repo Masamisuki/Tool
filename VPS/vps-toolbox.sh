@@ -16,7 +16,7 @@
 # ==============================================================================
 set -uo pipefail
 
-VERSION="3.44"
+VERSION="3.45"
 
 # 安装后的命令名
 CMD_NAME="qc"
@@ -1303,6 +1303,149 @@ _ssh_uninstall_menu() {
     esac
     echo
   done
+}
+
+# ---------- 一键 SSH 初始化（非交互，命令行子命令 key-init）----------
+_ssh_key_init_help() {
+  cat <<'HELP'
+一键 SSH 初始化 —— 非交互，一次完成多步加固
+
+用法:
+  qc key-init --github <用户名> [--port <端口>] [--f2b] [--reset-keys] [-y]
+
+参数:
+  --github, -g <用户名>   从 https://github.com/<用户名>.keys 批量导入公钥
+  --port,   -p <端口>     把 SSH 端口改为该值（失败自动回滚）
+  --f2b                    安装 / 重装 Fail2Ban
+  --reset-keys             先清空当前所有公钥（默认不清；清空前自动备份）
+  -y, --yes                跳过总确认直接执行
+  -h, --help               显示本帮助
+
+示例:
+  qc key-init --github Masamisuki --port 5522 --f2b --reset-keys
+  qc key-init --github Masamisuki --f2b -y
+
+注意:
+  · --reset-keys 会先把原公钥备份到 ~/.ssh/authorized_keys.bak.<时间戳>
+  · 先拉取并校验 GitHub 公钥成功，才会清空/改写本机，拉失败则整体不改动
+  · 改端口后请用新端口重新登录验证，云服务器记得放行安全组
+HELP
+}
+
+act_key_init() {
+  local gh_user="" port="" want_f2b=0 reset_keys=0 assume_yes=0
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --github|-g)
+        [ $# -ge 2 ] || { err "--github 缺少用户名"; return 1; }
+        gh_user="$2"; shift 2 ;;
+      --port|-p)
+        [ $# -ge 2 ] || { err "--port 缺少端口号"; return 1; }
+        port="$2"; shift 2 ;;
+      --f2b)        want_f2b=1; shift ;;
+      --reset-keys) reset_keys=1; shift ;;
+      -y|--yes)     assume_yes=1; shift ;;
+      -h|--help)    _ssh_key_init_help; return 0 ;;
+      *) err "未知参数: $1"; echo; _ssh_key_init_help; return 1 ;;
+    esac
+  done
+
+  if [ -z "$gh_user" ] && [ -z "$port" ] && [ "$want_f2b" -eq 0 ] && [ "$reset_keys" -eq 0 ]; then
+    err "没有指定任何操作"; echo; _ssh_key_init_help; return 1
+  fi
+  if [ -n "$port" ]; then
+    case "$port" in *[!0-9]*) err "端口必须是纯数字: $port"; return 1 ;; esac
+    if [ "$port" -lt 1 ] || [ "$port" -gt 65535 ]; then err "端口范围 1-65535: $port"; return 1; fi
+  fi
+
+  step "一键 SSH 初始化 —— 执行计划"
+  [ "$reset_keys" -eq 1 ] && info "  ① 清空当前所有公钥（先备份）" || dim "  ① 不清空现有公钥"
+  [ -n "$gh_user" ]    && info "  ② 从 GitHub 导入 @$gh_user 的公钥" || dim "  ② 不导入公钥"
+  [ -n "$port" ]       && info "  ③ SSH 端口 → $port（失败自动回滚）" || dim "  ③ 不改端口"
+  [ "$want_f2b" -eq 1 ] && info "  ④ 安装 / 重装 Fail2Ban" || dim "  ④ 不装 Fail2Ban"
+  echo
+  if [ -n "${SSH_CLIENT:-}" ] || [ -n "${SSH_TTY:-}" ]; then
+    warn "当前为远程 SSH 会话：改端口后请用新终端验证，别关当前窗口"
+  fi
+  if [ "$assume_yes" -ne 1 ]; then
+    if ! _ssh_confirm_no "确认按以上计划执行？"; then warn "已取消"; return 0; fi
+  fi
+
+  # 先把 GitHub 公钥拉到内存并校验：这一步成功才动本机，避免拉失败还清空了密钥
+  local tmp="" content="" nkeys=0 tag="GitHub:$gh_user" url=""
+  if [ -n "$gh_user" ]; then
+    case "$gh_user" in
+      http://*|https://*) url="$gh_user" ;;
+      *) url="https://github.com/${gh_user}.keys" ;;
+    esac
+    step "拉取 GitHub 公钥：$url"
+    tmp=$(mktemp)
+    if ! fetch "$url" "$tmp"; then
+      err "拉取失败（用户名不存在 / 网络不通）"; rm -f "$tmp"; return 1
+    fi
+    if head -c 512 "$tmp" | grep -qiE '<!DOCTYPE|<html|404: Not Found'; then
+      err "拉到的是错误页，不是公钥（用户名可能不存在）"; rm -f "$tmp"; return 1
+    fi
+    nkeys=$(grep -cE '^(ssh-|ecdsa-|sk-)' "$tmp" 2>/dev/null)
+    if [ "${nkeys:-0}" -eq 0 ]; then
+      err "内容里没有找到有效公钥"; rm -f "$tmp"; return 1
+    fi
+    ok "找到 $nkeys 把公钥"
+    content=$(cat "$tmp"); rm -f "$tmp"
+  fi
+
+  # ① 清空（先备份）
+  if [ "$reset_keys" -eq 1 ]; then
+    if [ -f "$_SSH_AUTH" ]; then
+      local bak="${_SSH_AUTH}.bak.$(date +%Y%m%d%H%M%S)"
+      cp -p "$_SSH_AUTH" "$bak" && chmod 600 "$bak"
+      dim "  原公钥已备份到 $bak"
+    fi
+    if ! : > "$_SSH_AUTH" 2>/dev/null; then err "清空 $_SSH_AUTH 失败"; return 1; fi
+    chmod 600 "$_SSH_AUTH" 2>/dev/null
+    ok "已清空当前所有公钥"
+  fi
+
+  # ② 导入 GitHub 公钥（复用 append 的去重 + 时间戳标记）
+  if [ -n "$gh_user" ]; then
+    step "导入 $nkeys 把公钥"
+    _ssh_key_append "$content" "$tag"
+  fi
+
+  # ③ 改端口（复刻 _ssh_port_menu 的核心逻辑：放行→写入→重启→验证→失败回滚）
+  if [ -n "$port" ]; then
+    local cur="" fw=0
+    cur=$(_ssh_get_port)
+    if [ "$cur" = "$port" ]; then
+      dim "  端口已经是 $port，跳过"
+    elif ! _ssh_port_free "$port"; then
+      err "端口 $port 已被占用，跳过改端口"
+    else
+      step "修改 SSH 端口：$cur → $port"
+      _ssh_fw_open "$port" && fw=1
+      if _ssh_set_port "$port" && _ssh_restart && _ssh_wait_port "$port"; then
+        ok "端口已改为 $port"
+        warn "云服务器请到安全组放行 TCP $port"
+      else
+        warn "改端口失败，自动回滚到 $cur ..."
+        _ssh_set_port "$cur"
+        [ "$fw" -eq 1 ] && _ssh_fw_close "$port"
+        if _ssh_restart && _ssh_wait_port "$cur"; then
+          warn "已回滚到 $cur，当前连接安全"
+        else
+          err "回滚也失败！请用 VNC/控制台把 $_SSH_MAIN 的 Port 改回 $cur"
+        fi
+      fi
+    fi
+  fi
+
+  # ④ 装 Fail2Ban（jail 端口动态读当前端口，改端口在前所以拿到的是新端口）
+  if [ "$want_f2b" -eq 1 ]; then
+    _ssh_f2b_install
+  fi
+
+  echo
+  ok "一键 SSH 初始化完成"
 }
 
 act_keysh() {
@@ -3342,6 +3485,7 @@ VPS 常用工具箱
   tcpfit        tcpfit 调优
   bbrv3         BBRv3 内核（byJoey/Actions-bbr-v3，装内核）
   key           SSH 加固（内置：密钥/密码开关/Fail2Ban/改端口）
+  key-init      一键 SSH 初始化（非交互：清密钥/导GitHub密钥/改端口/装F2B）
   emby          emby-rp —— Emby HTTPS 反代（Caddy/Nginx，含前后端分离）
   lite          Komari Lite Agent
   nodequality   NodeQuality 测评
@@ -3370,6 +3514,7 @@ case "${1:-}" in
   tcpfit)                 act_tcpfit ;;
   bbrv3|bbr3|kernel)      act_bbrv3 ;;
   key|key.sh)             act_keysh ;;
+  key-init|ssh-init)      shift; act_key_init "$@" ;;
   emby|embyproxy|ep)      act_embyproxy ;;
   lite|komari)            act_lite ;;
   nodequality|nq)         act_nodequality ;;
