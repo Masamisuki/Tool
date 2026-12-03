@@ -16,7 +16,7 @@
 # ==============================================================================
 set -uo pipefail
 
-VERSION="3.49"
+VERSION="3.50"
 
 # 安装后的命令名
 CMD_NAME="qc"
@@ -3184,9 +3184,14 @@ act_status() {
     fi
   done
   [ "$found" = 0 ] && dim "    （未检测到常见服务）"
+  hr
   if command -v docker >/dev/null 2>&1; then
-    hr; info "Docker 容器:"
+    local dver
+    dver=$(docker --version 2>/dev/null | grep -oE '[0-9]+\.[0-9]+(\.[0-9]+)?' | head -1)
+    ok "Docker: 已安装${dver:+ (v$dver)}"
     docker ps -a --format '    {{.Names}}: {{.Status}} ({{.Image}})' 2>/dev/null | head -10
+  else
+    dim "Docker: 未安装"
   fi
 }
 
