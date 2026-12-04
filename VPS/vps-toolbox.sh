@@ -16,7 +16,7 @@
 # ==============================================================================
 set -uo pipefail
 
-VERSION="3.51"
+VERSION="3.52"
 
 # 安装后的命令名
 CMD_NAME="qc"
@@ -3196,179 +3196,39 @@ act_status() {
 }
 
 act_reinstall() {
-  local c os="" ver="" user="" pw="" key="" img="" winname="" wlang=""
-  local sport="" ans="" rc=0 tmp="" url="https://raw.githubusercontent.com/bin456789/reinstall/main/reinstall.sh"
+  local tmp="/tmp/reinstall.sh"
+  local url="https://raw.githubusercontent.com/bin456789/reinstall/main/reinstall.sh"
 
   step "重装系统 —— bin456789/reinstall  (13.5k star)"
   printf '  %s%s⚠  此操作会清空整台机器的所有数据  ⚠%s\n' "$RED" "$BOLD" "$NC"
   warn "重装期间机器完全离线，请先确认服务商控制台 / VNC / 救援模式可用"
   warn "确认无误后再继续，重装失败可能只能让服务商救援"
-  echo
-  info "请选择要安装的系统："
-  printf '     %s1)%s Debian 12          %s最常用、最稳%s\n' "$GREEN" "$NC" "$DIM" "$NC"
-  printf '     %s2)%s Debian 13\n' "$GREEN" "$NC"
-  printf '     %s3)%s Ubuntu 24.04\n' "$GREEN" "$NC"
-  printf '     %s4)%s Ubuntu 22.04\n' "$GREEN" "$NC"
-  printf '     %s5)%s Alpine 3.22        %s极小占用%s\n' "$GREEN" "$NC" "$DIM" "$NC"
-  printf '     %s6)%s Windows            %s需填镜像名%s\n' "$GREEN" "$NC" "$DIM" "$NC"
-  printf '     %s7)%s DD 自定义镜像\n' "$GREEN" "$NC"
-  printf '     %s8)%s 只看完整用法（不执行）\n' "$CYAN" "$NC"
-  printf '     %s0)%s 返回\n' "$RED" "$NC"
-  echo
-  ask "  请选择 [0-8]: " c
-  case "${c:-0}" in
-    1) os=debian; ver=12 ;;
-    2) os=debian; ver=13 ;;
-    3) os=ubuntu; ver=24.04 ;;
-    4) os=ubuntu; ver=22.04 ;;
-    5) os=alpine; ver=3.22 ;;
-    6) os=windows ;;
-    7) os=dd ;;
-    8) run_remote "reinstall.sh（用法）" "$url?$(date +%s)" sh
-       return 0 ;;
-    *) return 0 ;;
-  esac
 
-  if [ "$os" = "windows" ]; then
-    if ! ask "  Windows 镜像名（例：windows 11 professional）: " winname; then
-      err "输入结束，已取消"; return 1
-    fi
-    [ -z "$winname" ] && { err "必须填写镜像名"; return 1; }
-    if ! ask "  语言 [回车默认 zh-cn]: " wlang; then
-      err "输入结束，已取消"; return 1
-    fi
-    wlang="${wlang:-zh-cn}"
-  elif [ "$os" = "dd" ]; then
-    if ! ask "  镜像直链（raw/vhd/tar/gz/xz/zst）: " img; then
-      err "输入结束，已取消"; return 1
-    fi
-    [ -z "$img" ] && { err "必须填写镜像地址"; return 1; }
-  fi
-
-  if [ "$os" != "dd" ]; then
-    # bin456789/reinstall 在 username 为空时一定会弹出交互式 Username: 提示，
-    # 破坏“全自动重装”承诺且 SSH 断线会卡死；这里显式询问并始终传 --username。
-    if ! ask "  登录用户名（回车 = root）: " user; then
-      err "输入结束，已取消"; return 1
-    fi
-    user="${user:-root}"
-    # 与上游 assert_username_valid 保持一致：非空、非 none、不含特殊字符
-    if [ "$(printf '%s' "$user" | tr 'A-Z' 'a-z')" = "none" ] \
-       || printf '%s' "$user" | grep -q '[][/\:|<>+=;,?*%@]'; then
-      err "用户名不合法：不能为 none，也不能含 / \\ [ ] : | < > + = ; , ? * % @"; return 1
-    fi
-    if ! ask "  登录密码（回车 = 自动生成随机强密码）: " pw; then
-      err "输入结束，已取消"; return 1
-    fi
-    if [ -z "$pw" ]; then
-      pw="$(head -c 18 /dev/urandom | base64 | tr -dc 'A-Za-z0-9' | head -c 16)"
-      echo
-      ok "已生成随机密码：${BOLD}${YELLOW}$pw${NC}"
-      warn "请立刻记下；执行重装前会写入 /root/reinstall-credentials.txt"
-    fi
-    if ! ask "  自定义 SSH 端口（回车 = 默认 22）: " sport; then
-      err "输入结束，已取消"; return 1
-    fi
-    if [ -n "$sport" ]; then
-      if ! [ "$sport" -ge 1 ] 2>/dev/null || [ "$sport" -gt 65535 ] 2>/dev/null; then
-        err "SSH 端口不合法：$sport（1-65535）"; return 1
-      fi
-    fi
-    if ! ask "  SSH 公钥（可留空）: " key; then
-      err "输入结束，已取消"; return 1
-    fi
-  fi
-
-  echo
-  hr
-  printf '  %s即将执行：%s\n' "$BOLD" "$NC"
-  case "$os" in
-    windows) printf '    reinstall.sh windows --image-name="%s" --lang=%s --username=%s --password=***\n' "$winname" "$wlang" "${user:-root}" ;;
-    dd)      printf '    reinstall.sh dd --img="%s"\n' "$img" ;;
-    *)       printf '    reinstall.sh %s %s --username=%s --password=***\n' "$os" "$ver" "$user" ;;
-  esac
-  hr
-  printf '  %s%s机器上所有数据将被清空，且不可恢复%s\n' "$RED" "$BOLD" "$NC"
-  printf '  %s要放弃，现在就按 Ctrl+C%s\n' "$DIM" "$NC"
-  echo
-  if ! ask "  确认继续请输入 ${BOLD}REINSTALL${NC} 并回车：" ans; then
-    err "输入结束，已取消"; return 1
-  fi
-  if [ "$ans" != "REINSTALL" ]; then warn "已取消（输入不匹配）"; return 0; fi
-
-  # 重装脚本通常会中途重启，退出码非 0 甚至根本回不到这里；
-  # 所以在执行前无条件再显示一次凭据，并落到仅 root 可读的文件里。
-  if [ -n "$pw" ]; then
-    local cred="/root/reinstall-credentials.txt" old_umask
-    old_umask="$(umask)"
-    umask 077
-    {
-      printf '# reinstall credentials -- %s\n' "$(date '+%F %T %z')"
-      printf 'os=%s %s\n' "$os" "$ver"
-      printf 'username=%s\n' "${user:-root}"
-      printf 'password=%s\n' "$pw"
-      [ -n "$sport" ] && printf 'ssh_port=%s\n' "$sport"
-      printf '\n'
-    } > "$cred" 2>/dev/null || warn "凭据文件写入失败：$cred（请立刻记下上方密码）"
-    chmod 600 "$cred" 2>/dev/null || true
-    umask "$old_umask"
-    echo
-    printf '  %s登录信息（执行后不会再显示，务必现在保存）%s\n' "$BOLD" "$NC"
-    info "  用户名: ${user:-root}"
-    info "  密码: $pw"
-    [ -n "$sport" ] && info "  端口: $sport"
-    [ -n "$key" ]   && info "  已配置 SSH 公钥"
-    dim "  同时已写入 $cred（仅 root 可读；重装后随系统清空，请以屏幕信息为准）"
-    echo
-  fi
-
-  tmp="$(mktemp "${TMPDIR:-/tmp}/vpstool-reinstall.$$.XXXXXX.sh")" || { err "无法创建临时文件"; return 1; }
-  _register_tmp "$tmp"
-  step "下载 reinstall.sh"
+  step "下载 reinstall.sh 到 $tmp"
   if ! fetch "$url?$(date +%s)" "$tmp"; then
-    err "下载失败"; rm -f "$tmp"; return 1
+    err "下载失败"; return 1
   fi
   if [ ! -s "$tmp" ] || ! grep -qF -- '### BEGIN reinstall.sh ###' "$tmp"; then
-    err "下载内容不是 reinstall.sh，拒绝执行"; rm -f "$tmp"; return 1
+    err "下载内容不是 reinstall.sh，拒绝交付"; rm -f "$tmp"; return 1
   fi
-  ok "已下载 $(wc -c < "$tmp") 字节"
+  chmod +x "$tmp" 2>/dev/null || true
+  ok "已下载 $(wc -c < "$tmp") 字节  ->  $tmp"
 
-  local -a args=()
-  case "$os" in
-    windows) args=(windows "--image-name=$winname" "--lang=$wlang") ;;
-    dd)      args=(dd "--img=$img") ;;
-    *)       args=("$os" "$ver") ;;
-  esac
-  # 始终传 --username，避免上游脚本因 username 为空而弹出交互式 Username: 卡住重装
-  [ -n "$user" ]  && args+=("--username=$user")
-  [ -n "$pw" ]    && args+=("--password=$pw")
-  [ -n "$sport" ] && args+=("--ssh-port=$sport")
-  [ -n "$key" ]   && args+=("--ssh-key=$key")
-
-  step "开始重装（请勿中断）"
-  dim "脚本会自行下载系统镜像并重启进入安装环境"
+  echo
   hr
+  printf '  %s终端已交给你，自己敲命令。%s\n' "$BOLD" "$NC"
+  printf '  例： %ssh %s debian 12%s\n' "$YELLOW" "$tmp" "$NC"
+  dim "  系统版本、用户名、密码、SSH 端口、公钥都由 reinstall.sh 自己问你"
+  dim "  敲 exit 回到工具箱菜单"
+  hr
+  echo
+
+  # 不做任何选择、不碰凭据；把终端交给用户，原样执行上游脚本
   if [ "$HAVE_TTY" = 1 ]; then
-    sh "$tmp" "${args[@]}" < /dev/tty
+    bash -i < /dev/tty
   else
-    sh "$tmp" "${args[@]}"
+    bash -i
   fi
-  rc=$?
-  hr
-  if [ "$rc" -eq 0 ]; then
-    ok "重装脚本执行完毕，机器即将重启"
-    if [ -n "$pw" ]; then
-      echo
-      printf '  %s登录信息（务必保存）%s\n' "$BOLD" "$NC"
-      info "  用户名: ${user:-root}"
-      info "  密码: $pw"
-      [ -n "$sport" ] && info "  端口: $sport"
-      [ -n "$key" ]   && info "  已配置 SSH 公钥"
-    fi
-  else
-    warn "退出码 $rc，请检查上方输出"
-  fi
-  rm -f "$tmp"
 }
 
 # 清掉 rc 文件里历史的 qc 别名（先备份再删）
