@@ -16,7 +16,7 @@
 # ==============================================================================
 set -uo pipefail
 
-VERSION="3.50"
+VERSION="3.51"
 
 # 安装后的命令名
 CMD_NAME="qc"
@@ -3196,7 +3196,7 @@ act_status() {
 }
 
 act_reinstall() {
-  local c os="" ver="" pw="" key="" img="" winname="" wlang=""
+  local c os="" ver="" user="" pw="" key="" img="" winname="" wlang=""
   local sport="" ans="" rc=0 tmp="" url="https://raw.githubusercontent.com/bin456789/reinstall/main/reinstall.sh"
 
   step "重装系统 —— bin456789/reinstall  (13.5k star)"
@@ -3246,6 +3246,17 @@ act_reinstall() {
   fi
 
   if [ "$os" != "dd" ]; then
+    # bin456789/reinstall 在 username 为空时一定会弹出交互式 Username: 提示，
+    # 破坏“全自动重装”承诺且 SSH 断线会卡死；这里显式询问并始终传 --username。
+    if ! ask "  登录用户名（回车 = root）: " user; then
+      err "输入结束，已取消"; return 1
+    fi
+    user="${user:-root}"
+    # 与上游 assert_username_valid 保持一致：非空、非 none、不含特殊字符
+    if [ "$(printf '%s' "$user" | tr 'A-Z' 'a-z')" = "none" ] \
+       || printf '%s' "$user" | grep -q '[][/\:|<>+=;,?*%@]'; then
+      err "用户名不合法：不能为 none，也不能含 / \\ [ ] : | < > + = ; , ? * % @"; return 1
+    fi
     if ! ask "  登录密码（回车 = 自动生成随机强密码）: " pw; then
       err "输入结束，已取消"; return 1
     fi
@@ -3272,9 +3283,9 @@ act_reinstall() {
   hr
   printf '  %s即将执行：%s\n' "$BOLD" "$NC"
   case "$os" in
-    windows) printf '    reinstall.sh windows --image-name="%s" --lang=%s --password=***\n' "$winname" "$wlang" ;;
+    windows) printf '    reinstall.sh windows --image-name="%s" --lang=%s --username=%s --password=***\n' "$winname" "$wlang" "${user:-root}" ;;
     dd)      printf '    reinstall.sh dd --img="%s"\n' "$img" ;;
-    *)       printf '    reinstall.sh %s %s --password=***\n' "$os" "$ver" ;;
+    *)       printf '    reinstall.sh %s %s --username=%s --password=***\n' "$os" "$ver" "$user" ;;
   esac
   hr
   printf '  %s%s机器上所有数据将被清空，且不可恢复%s\n' "$RED" "$BOLD" "$NC"
@@ -3294,6 +3305,7 @@ act_reinstall() {
     {
       printf '# reinstall credentials -- %s\n' "$(date '+%F %T %z')"
       printf 'os=%s %s\n' "$os" "$ver"
+      printf 'username=%s\n' "${user:-root}"
       printf 'password=%s\n' "$pw"
       [ -n "$sport" ] && printf 'ssh_port=%s\n' "$sport"
       printf '\n'
@@ -3302,10 +3314,11 @@ act_reinstall() {
     umask "$old_umask"
     echo
     printf '  %s登录信息（执行后不会再显示，务必现在保存）%s\n' "$BOLD" "$NC"
+    info "  用户名: ${user:-root}"
     info "  密码: $pw"
     [ -n "$sport" ] && info "  端口: $sport"
     [ -n "$key" ]   && info "  已配置 SSH 公钥"
-    dim "  同时已写入 $cred（仅 root 可读；重装会清空该文件）"
+    dim "  同时已写入 $cred（仅 root 可读；重装后随系统清空，请以屏幕信息为准）"
     echo
   fi
 
@@ -3326,6 +3339,8 @@ act_reinstall() {
     dd)      args=(dd "--img=$img") ;;
     *)       args=("$os" "$ver") ;;
   esac
+  # 始终传 --username，避免上游脚本因 username 为空而弹出交互式 Username: 卡住重装
+  [ -n "$user" ]  && args+=("--username=$user")
   [ -n "$pw" ]    && args+=("--password=$pw")
   [ -n "$sport" ] && args+=("--ssh-port=$sport")
   [ -n "$key" ]   && args+=("--ssh-key=$key")
@@ -3345,6 +3360,7 @@ act_reinstall() {
     if [ -n "$pw" ]; then
       echo
       printf '  %s登录信息（务必保存）%s\n' "$BOLD" "$NC"
+      info "  用户名: ${user:-root}"
       info "  密码: $pw"
       [ -n "$sport" ] && info "  端口: $sport"
       [ -n "$key" ]   && info "  已配置 SSH 公钥"
