@@ -14,17 +14,19 @@
 #   3. path 网关会重写 Location / Content-Location 响应头（v1.2.1）：源站绝对 URL
 #      与根相对路径都补齐对外前缀，已带前缀的原样保留，避免 302 跳出路径前缀。
 #   4. v1.3.0 移除 standalone；v1.3.2 移除 split，只保留 path 一种模式。
-#   5. v1.3.3 修复卸载残留：日志删除改到引擎 reload 之后，避免旧 worker 写回导致"复活"。
 #   5. v1.3.1 修复 route 命令族的子 shell 变量丢失 bug：route_gateway_site 用命令
 #      替换调用导致 load_site 加载的 SITE_ENGINE/SITE_NAME 丢失，nginx 网关被误判为
 #      caddy；改用全局变量 GW_FOUND 在当前 shell 加载。
-#   6. 所有落地物登记在 /etc/emby-rp 下，uninstall 按清单清除并自检残留。
-#   7. 不使用 set -e，避免单条命令失败导致半途退出留下残局。
+#   6. v1.3.3 修复卸载残留：日志删除改到引擎 reload 之后，避免旧 worker 写回导致"复活"。
+#   7. v1.3.4 修复卸载残留：purge 主包后跑 apt-get autoremove --purge 清掉 certbot 的
+#      孤立 python3-* 依赖；残留自检增加包名维度（原先只按文件名扫描，抓不到漏卸的包）。
+#   8. 所有落地物登记在 /etc/emby-rp 下，uninstall 按清单清除并自检残留。
+#   9. 不使用 set -e，避免单条命令失败导致半途退出留下残局。
 # =============================================================================
 set -uo pipefail
 
 CMD_NAME="emby-rp"
-VERSION="1.3.3"
+VERSION="1.3.4"
 
 CONF_DIR="/etc/emby-rp"
 SITES_DIR="$CONF_DIR/sites"
@@ -1976,6 +1978,20 @@ residue_audit() {
 		fi
 	fi
 
+	# 包名残留：文件名扫描抓不到「装了却没卸干净」的软件包。
+	# 只认 apt 自己判定为孤立（autoremove 会删）且属于 certbot 生态的包，
+	# 避免把系统原本就装、仍被别的组件依赖的包误报成残留。
+	if have apt-get && [[ "$purge_pkgs" == "1" || "$purge_cert" == "1" ]]; then
+		local autoremove_list extra_pkgs
+		autoremove_list="$(apt-get autoremove --dry-run 2>/dev/null | grep -E '^Remv ' | awk '{print $2}' || true)"
+		extra_pkgs="$(printf '%s\n' "$autoremove_list" | grep -E '^(python3-certbot|python3-acme|python3-josepy)$' || true)"
+		if [[ -n "$extra_pkgs" ]]; then
+			warn "仍有 certbot 生态的孤立依赖包未清理："
+			printf '%s\n' "$extra_pkgs" | sed 's/^/    /'
+			info "可执行 apt-get autoremove --purge 清理（仅删无依赖的孤立包）"
+		fi
+	fi
+
 	# 按域名查 Caddy 自动证书（名字里没有 emby-rp，上面的扫描抓不到）
 	local d dir found=""
 	for d in "${DOMAINS_FOR_AUDIT[@]:-}"; do
@@ -2149,7 +2165,21 @@ cmd_uninstall() {
 		if [[ ${#pkgs[@]} -gt 0 ]]; then
 			info "卸载软件包：${pkgs[*]}"
 			case "$mgr" in
-				apt) DEBIAN_FRONTEND=noninteractive apt-get purge -y -qq "${pkgs[@]}" >/dev/null 2>&1 && ok "已卸载" || warn "卸载未全部成功" ;;
+				apt)
+					if DEBIAN_FRONTEND=noninteractive apt-get purge -y -qq "${pkgs[@]}" >/dev/null 2>&1; then
+						ok "已卸载"
+						# certbot/nginx 会留下一串仅它们依赖的 python3-* 孤立包
+						# （python3-certbot/acme/josepy/cryptography 等）。
+						# autoremove 只删「没有任何已安装包再依赖」的包，不会误伤系统仍在用的库。
+						if DEBIAN_FRONTEND=noninteractive apt-get autoremove --purge -y -qq >/dev/null 2>&1; then
+							ok "已清理孤立依赖"
+						else
+							warn "孤立依赖清理未成功，可手动执行：apt-get autoremove --purge"
+						fi
+					else
+						warn "卸载未全部成功"
+					fi
+					;;
 				dnf|yum) "$mgr" remove -y -q "${pkgs[@]}" >/dev/null 2>&1 && ok "已卸载" || warn "卸载未全部成功" ;;
 				apk) apk del "${pkgs[@]}" >/dev/null 2>&1 && ok "已卸载" || warn "卸载未全部成功" ;;
 				*) warn "未知包管理器，请手动卸载：${pkgs[*]}" ;;
