@@ -24,13 +24,16 @@
 #      导致 certbot 引入的 python3/python3.13/libpython3.* 残留。安装 certbot 前记录
 #      PY3_EXISTED_BEFORE，卸载时仅当确认安装前无 python3 才显式 purge；1.3.6 兼容旧版
 #      升级(缺该 state)场景：python3 为 auto 且无反向依赖即判定为 certbot 引入可清。
-#   9. 所有落地物登记在 /etc/emby-rp 下，uninstall 按清单清除并自检残留。
-#  10. 不使用 set -e，避免单条命令失败导致半途退出留下残局。
+#   9. v1.3.7 清理最后的磁盘/包层残留：purge python3 后再跑一次 autoremove 清
+#      二阶孤儿(media-types)，删 nginx 默认页空目录、certbot /var/lib 空目录与
+#      timer stamp，apt-get clean 清 .deb 缓存；自检同步。
+#  10. 所有落地物登记在 /etc/emby-rp 下，uninstall 按清单清除并自检残留。
+#  11. 不使用 set -e，避免单条命令失败导致半途退出留下残局。
 # =============================================================================
 set -uo pipefail
 
 CMD_NAME="emby-rp"
-VERSION="1.3.6"
+VERSION="1.3.7"
 
 CONF_DIR="/etc/emby-rp"
 SITES_DIR="$CONF_DIR/sites"
@@ -2024,6 +2027,29 @@ residue_audit() {
 			printf '%s\n' "$extra_pkgs" | sed 's/^/    /'
 			info "可执行 apt-get autoremove --purge 清理；若含 python3 核心包则用 apt-get purge -y <包名>"
 		fi
+		# media-types 等二阶孤儿：autoremove 列表里出现即报
+		local second_orphans
+		second_orphans="$(printf '%s\n' "$autoremove_list" | grep -E '^(media-types)$' || true)"
+		if [[ -n "$second_orphans" ]]; then
+			warn "仍有二阶孤立依赖包未清理："
+			printf '%s\n' "$second_orphans" | sed 's/^/    /'
+			info "可执行 apt-get autoremove --purge 清理"
+		fi
+	fi
+
+	# 引擎磁盘残渣（仅本工具装过对应引擎时才查，避免误报系统预装组件）
+	local residue_hits=""
+	if [[ "$(state_get ENGINE_NGINX_INSTALLED_BY_US 0)" == "1" ]] && \
+	   [[ -f /var/www/html/index.nginx-debian.html ]]; then
+		residue_hits+=" /var/www/html/index.nginx-debian.html"
+	fi
+	if [[ "$(state_get CERTBOT_INSTALLED_BY_US 0)" == "1" ]] && \
+	   [[ -f /var/lib/systemd/timers/stamp-certbot.timer ]]; then
+		residue_hits+=" /var/lib/systemd/timers/stamp-certbot.timer"
+	fi
+	if [[ -n "$residue_hits" ]]; then
+		warn "仍有引擎磁盘残渣："
+		printf '%s\n' $residue_hits | sed 's/^/    /'
 	fi
 
 	# 按域名查 Caddy 自动证书（名字里没有 emby-rp，上面的扫描抓不到）
@@ -2241,6 +2267,12 @@ cmd_uninstall() {
 								fi
 							fi
 						fi
+						# 显式 purge python3 后又会释放一批「二阶孤儿」（如 media-types、
+						# /etc/mime.types），第一次 autoremove 发生在 purge python3 之前看不到它们。
+						# 再跑一次让 apt 自己判定并只清真正无依赖的包，不硬编码包名以免误删系统自有包。
+						if DEBIAN_FRONTEND=noninteractive apt-get autoremove --purge -y -qq >/dev/null 2>&1; then
+							ok "已清理二阶孤立依赖"
+						fi
 					else
 						warn "卸载未全部成功"
 					fi
@@ -2267,11 +2299,20 @@ cmd_uninstall() {
 		if [[ "$certbot_by_us" == "1" ]]; then
 			rm -rf /etc/letsencrypt/accounts /etc/letsencrypt/archive /etc/letsencrypt/live \
 				/etc/letsencrypt/renewal /var/log/letsencrypt
+			# certbot 的磁盘残渣：/var/lib/letsencrypt 空目录 + timer 触发戳
+			rmdir /var/lib/letsencrypt 2>/dev/null || true
+			rm -f /var/lib/systemd/timers/stamp-certbot.timer
 			ok "已清理 certbot 账户 / 续期 / 日志目录"
 		fi
 		if [[ "$nginx_by_us" == "1" ]]; then
 			rm -rf /etc/nginx /var/log/nginx
+			# nginx 包 purge 后残留的默认站点页目录（rmdir 只删空目录，不碰用户自己的站点文件）
+			rmdir /var/www/html /var/www 2>/dev/null || true
 			ok "已清理 nginx 配置与日志目录"
+		fi
+		# apt 下载缓存里的 .deb（nginx/certbot/python3 全套），彻底卸载时一并清掉
+		if have apt-get; then
+			apt-get clean >/dev/null 2>&1 && ok "已清理 apt 包缓存"
 		fi
 		if [[ "$caddy_by_us" == "1" ]]; then
 			while read -r dir; do
