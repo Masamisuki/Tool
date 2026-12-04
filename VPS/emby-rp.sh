@@ -25,15 +25,16 @@
 #      PY3_EXISTED_BEFORE，卸载时仅当确认安装前无 python3 才显式 purge；1.3.6 兼容旧版
 #      升级(缺该 state)场景：python3 为 auto 且无反向依赖即判定为 certbot 引入可清。
 #   9. v1.3.7 清理最后的磁盘/包层残留：purge python3 后再跑一次 autoremove 清
-#      二阶孤儿(media-types)，删 nginx 默认页空目录、certbot /var/lib 空目录与
+#      二阶孤儿(media-types)，删 nginx 默认页文件+空目录、certbot /var/lib 空目录与
 #      timer stamp，apt-get clean 清 .deb 缓存；自检同步。
-#  10. 所有落地物登记在 /etc/emby-rp 下，uninstall 按清单清除并自检残留。
-#  11. 不使用 set -e，避免单条命令失败导致半途退出留下残局。
+#  10. v1.3.8 修正：nginx 默认页需先 rm -f 文件再 rmdir 空目录（rmdir 删不掉非空目录）。
+#  11. 所有落地物登记在 /etc/emby-rp 下，uninstall 按清单清除并自检残留。
+#  12. 不使用 set -e，避免单条命令失败导致半途退出留下残局。
 # =============================================================================
 set -uo pipefail
 
 CMD_NAME="emby-rp"
-VERSION="1.3.7"
+VERSION="1.3.8"
 
 CONF_DIR="/etc/emby-rp"
 SITES_DIR="$CONF_DIR/sites"
@@ -2306,7 +2307,9 @@ cmd_uninstall() {
 		fi
 		if [[ "$nginx_by_us" == "1" ]]; then
 			rm -rf /etc/nginx /var/log/nginx
-			# nginx 包 purge 后残留的默认站点页目录（rmdir 只删空目录，不碰用户自己的站点文件）
+			# nginx 包 purge 后残留的默认站点页：先删 nginx 自带的默认页文件，
+			# 再 rmdir 空目录。只删这两个已知默认页文件，不碰用户自己的站点文件。
+			rm -f /var/www/html/index.nginx-debian.html /var/www/html/index.html
 			rmdir /var/www/html /var/www 2>/dev/null || true
 			ok "已清理 nginx 配置与日志目录"
 		fi
