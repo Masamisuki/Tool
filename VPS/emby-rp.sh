@@ -20,16 +20,17 @@
 #   6. v1.3.3 修复卸载残留：日志删除改到引擎 reload 之后，避免旧 worker 写回导致"复活"。
 #   7. v1.3.4 修复卸载残留：purge 主包后跑 apt-get autoremove --purge 清掉 certbot 的
 #      孤立 python3-* 依赖；残留自检增加包名维度（原先只按文件名扫描，抓不到漏卸的包）。
-#   8. v1.3.5 修复卸载残留：python3 核心包被 apt 当作基础包、autoremove 不会删，导致
-#      certbot 引入的 python3/python3.13/libpython3.* 残留。安装 certbot 前记录
-#      PY3_EXISTED_BEFORE，卸载时仅当确认安装前无 python3 才显式 purge 这批包；自检同步。
+#   8. v1.3.5/1.3.6 修复卸载残留：python3 核心包被 apt 当作基础包、autoremove 不会删，
+#      导致 certbot 引入的 python3/python3.13/libpython3.* 残留。安装 certbot 前记录
+#      PY3_EXISTED_BEFORE，卸载时仅当确认安装前无 python3 才显式 purge；1.3.6 兼容旧版
+#      升级(缺该 state)场景：python3 为 auto 且无反向依赖即判定为 certbot 引入可清。
 #   9. 所有落地物登记在 /etc/emby-rp 下，uninstall 按清单清除并自检残留。
 #  10. 不使用 set -e，避免单条命令失败导致半途退出留下残局。
 # =============================================================================
 set -uo pipefail
 
 CMD_NAME="emby-rp"
-VERSION="1.3.5"
+VERSION="1.3.6"
 
 CONF_DIR="/etc/emby-rp"
 SITES_DIR="$CONF_DIR/sites"
@@ -1996,16 +1997,27 @@ residue_audit() {
 		local autoremove_list extra_pkgs
 		autoremove_list="$(apt-get autoremove --dry-run 2>/dev/null | grep -E '^Remv ' | awk '{print $2}' || true)"
 		extra_pkgs="$(printf '%s\n' "$autoremove_list" | grep -E '^(python3-certbot|python3-acme|python3-josepy)$' || true)"
-		# python3 核心包不在 autoremove 列表里（apt 视其为基础包），单独按 state 判定：
-		# 只有「certbot 由本工具装的 + 安装前系统无 python3」时，仍在的 python3 才算残留。
-		if [[ "$(state_get CERTBOT_INSTALLED_BY_US 0)" == "1" ]] && \
-		   [[ "$(state_get PY3_EXISTED_BEFORE 1)" == "0" ]]; then
-			local py3_left py3_list=""
-			for py3_left in python3 python3-minimal python3.13 python3.13-minimal \
-			                libpython3.13-minimal libpython3.13-stdlib libpython3-stdlib; do
-				dpkg -s "$py3_left" >/dev/null 2>&1 && py3_list+=" $py3_left"
-			done
-			extra_pkgs+="${extra_pkgs:+ }${py3_list# }"
+		# python3 核心包不在 autoremove 列表里（apt 视其为基础包），单独判定：
+		# 只有「certbot 由本工具装的 + 该 python3 属 certbot 引入」时，仍在的才算残留。
+		# 兼容旧版升级(New state 缺失)：python3 为 auto 且无反向依赖 = 孤立可清。
+		if [[ "$(state_get CERTBOT_INSTALLED_BY_US 0)" == "1" ]]; then
+			local py3_state2 py3_check=0
+			py3_state2="$(state_get PY3_EXISTED_BEFORE __unset__)"
+			if [[ "$py3_state2" == "0" ]]; then
+				py3_check=1
+			elif [[ "$py3_state2" == "__unset__" ]] && dpkg -s python3 >/dev/null 2>&1; then
+				local rd2
+				rd2="$(apt-cache rdepends --installed python3 2>/dev/null | grep -vE '^python3$|Reverse Depends:|^$' | head -5)"
+				[[ -z "$rd2" ]] && apt-mark showauto 2>/dev/null | grep -qx python3 && py3_check=1
+			fi
+			if [[ "$py3_check" == "1" ]]; then
+				local py3_left py3_list=""
+				for py3_left in python3 python3-minimal python3.13 python3.13-minimal \
+				                libpython3.13-minimal libpython3.13-stdlib libpython3-stdlib; do
+					dpkg -s "$py3_left" >/dev/null 2>&1 && py3_list+=" $py3_left"
+				done
+				extra_pkgs+="${extra_pkgs:+ }${py3_list# }"
+			fi
 		fi
 		if [[ -n "$extra_pkgs" ]]; then
 			warn "仍有 certbot 生态的孤立依赖包未清理："
@@ -2201,8 +2213,20 @@ cmd_uninstall() {
 						# python3 核心包被 apt 视为「基础包」，autoremove 不会碰它们，
 						# 但它们确实是 certbot 拉进来的。只有确认「安装前系统没有 python3」
 						# 才显式清掉，避免误删系统原有的 python3。逐个 dpkg -s 确认存在。
-						if [[ "$certbot_by_us" == "1" ]] && \
-						   [[ "$(state_get PY3_EXISTED_BEFORE 1)" == "0" ]]; then
+						# 兼容旧版升级：state 缺 PY3_EXISTED_BEFORE 时，用客观条件兜底——
+						# python3 是 auto 标记且无任何反向依赖（rdepends 为空）= certbot 引入的孤立包。
+						local py3_may_clear=0 py3_state
+						py3_state="$(state_get PY3_EXISTED_BEFORE __unset__)"
+						if [[ "$py3_state" == "0" ]]; then
+							py3_may_clear=1
+						elif [[ "$py3_state" == "__unset__" ]]; then
+							if dpkg -s python3 >/dev/null 2>&1; then
+								local rd
+								rd="$(apt-cache rdepends --installed python3 2>/dev/null | grep -vE '^python3$|Reverse Depends:|^$' | head -5)"
+								[[ -z "$rd" ]] && apt-mark showauto 2>/dev/null | grep -qx python3 && py3_may_clear=1
+							fi
+						fi
+						if [[ "$certbot_by_us" == "1" ]] && [[ "$py3_may_clear" == "1" ]]; then
 							local py3_gone=() py3_pkg
 							for py3_pkg in python3 python3-minimal python3.13 python3.13-minimal \
 							                libpython3.13-minimal libpython3.13-stdlib libpython3-stdlib \
