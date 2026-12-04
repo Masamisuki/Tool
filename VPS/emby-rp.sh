@@ -20,13 +20,16 @@
 #   6. v1.3.3 修复卸载残留：日志删除改到引擎 reload 之后，避免旧 worker 写回导致"复活"。
 #   7. v1.3.4 修复卸载残留：purge 主包后跑 apt-get autoremove --purge 清掉 certbot 的
 #      孤立 python3-* 依赖；残留自检增加包名维度（原先只按文件名扫描，抓不到漏卸的包）。
-#   8. 所有落地物登记在 /etc/emby-rp 下，uninstall 按清单清除并自检残留。
-#   9. 不使用 set -e，避免单条命令失败导致半途退出留下残局。
+#   8. v1.3.5 修复卸载残留：python3 核心包被 apt 当作基础包、autoremove 不会删，导致
+#      certbot 引入的 python3/python3.13/libpython3.* 残留。安装 certbot 前记录
+#      PY3_EXISTED_BEFORE，卸载时仅当确认安装前无 python3 才显式 purge 这批包；自检同步。
+#   9. 所有落地物登记在 /etc/emby-rp 下，uninstall 按清单清除并自检残留。
+#  10. 不使用 set -e，避免单条命令失败导致半途退出留下残局。
 # =============================================================================
 set -uo pipefail
 
 CMD_NAME="emby-rp"
-VERSION="1.3.4"
+VERSION="1.3.5"
 
 CONF_DIR="/etc/emby-rp"
 SITES_DIR="$CONF_DIR/sites"
@@ -373,6 +376,14 @@ install_nginx() {
 
 install_certbot() {
 	engine_installed certbot && { ok "certbot 已安装：$(certbot --version 2>&1)"; return 0; }
+	# 记录安装前系统是否已有 python3：certbot 会拉起一整串 python3 依赖，
+	# 卸载时只有「安装前没有、由 certbot 引入」的那批才能安全清掉，
+	# 否则会误删系统原有的 python3。
+	if command -v python3 >/dev/null 2>&1 || dpkg -s python3 >/dev/null 2>&1; then
+		state_set PY3_EXISTED_BEFORE 1
+	else
+		state_set PY3_EXISTED_BEFORE 0
+	fi
 	pkg_install certbot || die "certbot 安装失败。"
 	state_set CERTBOT_INSTALLED_BY_US 1
 	ok "certbot 安装完成：$(certbot --version 2>&1)"
@@ -1985,10 +1996,21 @@ residue_audit() {
 		local autoremove_list extra_pkgs
 		autoremove_list="$(apt-get autoremove --dry-run 2>/dev/null | grep -E '^Remv ' | awk '{print $2}' || true)"
 		extra_pkgs="$(printf '%s\n' "$autoremove_list" | grep -E '^(python3-certbot|python3-acme|python3-josepy)$' || true)"
+		# python3 核心包不在 autoremove 列表里（apt 视其为基础包），单独按 state 判定：
+		# 只有「certbot 由本工具装的 + 安装前系统无 python3」时，仍在的 python3 才算残留。
+		if [[ "$(state_get CERTBOT_INSTALLED_BY_US 0)" == "1" ]] && \
+		   [[ "$(state_get PY3_EXISTED_BEFORE 1)" == "0" ]]; then
+			local py3_left py3_list=""
+			for py3_left in python3 python3-minimal python3.13 python3.13-minimal \
+			                libpython3.13-minimal libpython3.13-stdlib libpython3-stdlib; do
+				dpkg -s "$py3_left" >/dev/null 2>&1 && py3_list+=" $py3_left"
+			done
+			extra_pkgs+="${extra_pkgs:+ }${py3_list# }"
+		fi
 		if [[ -n "$extra_pkgs" ]]; then
 			warn "仍有 certbot 生态的孤立依赖包未清理："
 			printf '%s\n' "$extra_pkgs" | sed 's/^/    /'
-			info "可执行 apt-get autoremove --purge 清理（仅删无依赖的孤立包）"
+			info "可执行 apt-get autoremove --purge 清理；若含 python3 核心包则用 apt-get purge -y <包名>"
 		fi
 	fi
 
@@ -2175,6 +2197,25 @@ cmd_uninstall() {
 							ok "已清理孤立依赖"
 						else
 							warn "孤立依赖清理未成功，可手动执行：apt-get autoremove --purge"
+						fi
+						# python3 核心包被 apt 视为「基础包」，autoremove 不会碰它们，
+						# 但它们确实是 certbot 拉进来的。只有确认「安装前系统没有 python3」
+						# 才显式清掉，避免误删系统原有的 python3。逐个 dpkg -s 确认存在。
+						if [[ "$certbot_by_us" == "1" ]] && \
+						   [[ "$(state_get PY3_EXISTED_BEFORE 1)" == "0" ]]; then
+							local py3_gone=() py3_pkg
+							for py3_pkg in python3 python3-minimal python3.13 python3.13-minimal \
+							                libpython3.13-minimal libpython3.13-stdlib libpython3-stdlib \
+							                libpython3.13 libpython3.12 libpython3.11; do
+								dpkg -s "$py3_pkg" >/dev/null 2>&1 && py3_gone+=("$py3_pkg")
+							done
+							if [[ ${#py3_gone[@]} -gt 0 ]]; then
+								if DEBIAN_FRONTEND=noninteractive apt-get purge -y -qq "${py3_gone[@]}" >/dev/null 2>&1; then
+									ok "已清理 certbot 引入的 python3 孤立包"
+								else
+									warn "python3 孤立包清理未成功，可手动执行：apt-get purge -y ${py3_gone[*]}"
+								fi
+							fi
 						fi
 					else
 						warn "卸载未全部成功"
