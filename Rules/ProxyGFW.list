@@ -1,5 +1,5 @@
 # 规则名称: ProxyGFW
-# 规则统计: 7956
+# 规则统计: 7958
 
 DOMAIN,ai.google.dev
 DOMAIN,aistudio.google.com
@@ -5344,6 +5344,7 @@ DOMAIN-SUFFIX,producthunt.com
 DOMAIN-SUFFIX,project-syndicate.org
 DOMAIN-SUFFIX,prometheus.io
 DOMAIN-SUFFIX,prompthero.com
+DOMAIN-SUFFIX,propertyguru.com
 DOMAIN-SUFFIX,proporn.com
 DOMAIN-SUFFIX,prosciana.com
 DOMAIN-SUFFIX,prosiben.de
@@ -5894,6 +5895,7 @@ DOMAIN-SUFFIX,simpleswap.io
 DOMAIN-SUFFIX,simplex.chat
 DOMAIN-SUFFIX,sina.com.hk
 DOMAIN-SUFFIX,sinchew.com.my
+DOMAIN-SUFFIX,singaporeair.com
 DOMAIN-SUFFIX,singaporepools.com.sg
 DOMAIN-SUFFIX,singfortibet.com
 DOMAIN-SUFFIX,singlelogin.se
