@@ -16,7 +16,7 @@
 # ==============================================================================
 set -uo pipefail
 
-VERSION="3.57"
+VERSION="3.58"
 
 # 安装后的命令名
 CMD_NAME="qc"
@@ -777,15 +777,29 @@ _ssh_f2b_install() {
   [ "$mgr" = none ] && { err "未识别的包管理器，请手动安装 fail2ban"; return 1; }
   info "包管理器：$mgr"
   case "$mgr" in
-    apt)  apt-get update -y >/dev/null 2>&1
-          DEBIAN_FRONTEND=noninteractive apt-get install -y -qq fail2ban python3-systemd >/dev/null 2>&1 ;;
+    apt)
+      # 索引刷新失败不致命：旧索引里可能仍有 fail2ban，继续尝试安装
+      apt-get update -qq 2>/dev/null || warn "apt 索引更新失败，尝试用现有索引继续"
+      local _f2b_out
+      # 关键修复：fail2ban 与 python3-systemd 必须分开装。
+      # 精简镜像源里常缺 python3-systemd；把它和 fail2ban 绑在同一条 apt 命令里，
+      # 会让整条命令失败、连累 fail2ban 装不上，脚本却误报"请检查软件源"。
+      if ! _f2b_out=$(DEBIAN_FRONTEND=noninteractive apt-get install -y fail2ban 2>&1); then
+        warn "fail2ban 安装报错，apt 输出："
+        printf '%s\n' "$_f2b_out" | tail -6 | sed 's/^/    /'
+      fi
+      # python3-systemd 仅用于 systemd journal 后端，属可选增强；
+      # 装不上则退回日志文件后端（见 _ssh_f2b_gen_jail），不影响 fail2ban 主程序
+      DEBIAN_FRONTEND=noninteractive apt-get install -y python3-systemd >/dev/null 2>&1 || true
+      ;;
     dnf|yum)  $mgr install -y fail2ban >/dev/null 2>&1 ;;
     apk)  apk add --no-cache fail2ban >/dev/null 2>&1 ;;
     zypper) zypper --non-interactive install fail2ban >/dev/null 2>&1 ;;
   esac
   hash -r 2>/dev/null
   if ! command -v fail2ban-client >/dev/null 2>&1; then
-    err "Fail2Ban 安装失败，请检查软件源"
+    err "Fail2Ban 安装失败（fail2ban-client 不存在）"
+    [ "$mgr" = apt ] && dim "  手动排查：apt-get update && apt-get install -y fail2ban"
     return 1
   fi
   # 生成配置 + 建数据库目录
