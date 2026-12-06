@@ -16,7 +16,7 @@
 # ==============================================================================
 set -uo pipefail
 
-VERSION="3.58"
+VERSION="3.59"
 
 # 安装后的命令名
 CMD_NAME="qc"
@@ -778,6 +778,24 @@ _ssh_f2b_install() {
   info "包管理器：$mgr"
   case "$mgr" in
     apt)
+      # 等 apt 锁释放：unattended-upgrades / 系统升级常占锁，直接装会失败。
+      # 复用已有的 _apt_lock_holder，最多等 24 轮 × 5 秒 = 2 分钟
+      local _f2b_wait=0 _holder
+      _holder=$(_apt_lock_holder)
+      while [ -n "$_holder" ] && [ "$_f2b_wait" -lt 24 ]; do
+        if [ "$_f2b_wait" -eq 0 ]; then
+          warn "检测到 apt 正被占用（系统更新/其他安装），等待锁释放..."
+          printf '%s\n' "$_holder" | sed 's/^/      /'
+        fi
+        _f2b_wait=$((_f2b_wait + 1))
+        sleep 5
+        _holder=$(_apt_lock_holder)
+      done
+      if [ -n "$_holder" ]; then
+        warn "等待 2 分钟后 apt 仍被占用，本次跳过 Fail2Ban（避免卡死整个初始化）"
+        dim "  稍后手动安装：apt-get install -y fail2ban && systemctl enable --now fail2ban"
+        return 0
+      fi
       # 索引刷新失败不致命：旧索引里可能仍有 fail2ban，继续尝试安装
       apt-get update -qq 2>/dev/null || warn "apt 索引更新失败，尝试用现有索引继续"
       local _f2b_out
