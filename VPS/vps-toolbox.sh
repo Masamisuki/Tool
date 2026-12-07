@@ -16,7 +16,7 @@
 # ==============================================================================
 set -uo pipefail
 
-VERSION="3.59"
+VERSION="3.61"
 
 # 安装后的命令名
 CMD_NAME="qc"
@@ -64,6 +64,7 @@ declare -A REMOTE_MARKERS=(
   ["bbrv3"]="# Managed by Actions-bbr-v3"
   ["get-docker.sh"]="Docker Engine for Linux installation script."
   ["mmwx-install"]="# 妙妙屋X - Xray 服务器管理与订阅拼车系统 安装脚本"
+  ["dstatus-install"]="# docs/install-docker/install.sh"
   ["reinstall.sh（用法）"]="### BEGIN reinstall.sh ###"
 )
 
@@ -3154,6 +3155,28 @@ act_miaomiaowux() {
     bash
 }
 
+act_dstatus() {
+  step "DStatus 面板安装 —— 一键安装脚本（Docker 版）"
+  info "安装源：https://down.vps.mom/downloads/docker-image/install.sh"
+  echo
+  dim "  等价于：curl -fsSL https://down.vps.mom/downloads/docker-image/install.sh | bash -s -- \\"
+  dim "    --image-tag=stable --port=5555 --install-dir=/opt/dstatus"
+  echo
+  dim "  · 镜像通道 stable / dev / alpha，此处固定 stable"
+  dim "  · 面板端口 5555，默认只绑定 127.0.0.1（外网访问需自行反代，如本机的 nginx）"
+  dim "  · 安装目录 /opt/dstatus（ compose / 数据都在里面）"
+  dim "  · 要求: root + 已装 Docker（没装先用菜单第 7 项装 Docker）"
+  echo
+  if ! confirm "确认执行？"; then warn "已取消"; return 0; fi
+
+  # 标志行已对照源码核对（docs/install-docker/install.sh，DStatus 一键安装脚本 Docker 版）；
+  # 单文件脚本、$0 只用于帮助文本，run_remote 落临时目录执行即可。
+  run_remote "dstatus-install" \
+    "https://down.vps.mom/downloads/docker-image/install.sh" \
+    bash \
+    --image-tag=stable --port=5555 --install-dir=/opt/dstatus
+}
+
 act_status() {
   step "系统状态汇总"
   local cc qd
@@ -3426,14 +3449,14 @@ banner() {
 menu() {
   printf '  %s%2s)%s  一键基础初始化\n' "$CYAN$BOLD" "1" "$NC"
   printf '  %s%2s)%s  BBR v3 优化脚本\n' "$CYAN$BOLD" "2" "$NC"
-  printf '  %s%2s)%s  TCP 调优\n' "$CYAN$BOLD" "3" "$NC"
-  printf '  %s%2s)%s  BBRv3 内核\n' "$CYAN$BOLD" "4" "$NC"
+  printf '  %s%2s)%s  BBRv3 内核\n' "$CYAN$BOLD" "3" "$NC"
+  printf '  %s%2s)%s  TCP 调优\n' "$CYAN$BOLD" "4" "$NC"
   printf '  %s%2s)%s  SSH 加固（内置）\n' "$CYAN$BOLD" "5" "$NC"
-  printf '  %s%2s)%s  WARP (warp-go)\n' "$CYAN$BOLD" "6" "$NC"
-  printf '  %s%2s)%s  IPv6 管理\n' "$CYAN$BOLD" "7" "$NC"
-  printf '  %s%2s)%s  Docker 安装\n' "$CYAN$BOLD" "8" "$NC"
-  printf '  %s%2s)%s  Emby 反代\n' "$CYAN$BOLD" "9" "$NC"
-  printf '  %s%2s)%s  Flyx 面板\n' "$CYAN$BOLD" "10" "$NC"
+  printf '  %s%2s)%s  IPv6 管理\n' "$CYAN$BOLD" "6" "$NC"
+  printf '  %s%2s)%s  Docker 安装\n' "$CYAN$BOLD" "7" "$NC"
+  printf '  %s%2s)%s  Emby 反代\n' "$CYAN$BOLD" "8" "$NC"
+  printf '  %s%2s)%s  Flyx 面板\n' "$CYAN$BOLD" "9" "$NC"
+  printf '  %s%2s)%s  DStatus 面板安装\n' "$CYAN$BOLD" "10" "$NC"
   printf '  %s%2s)%s  妙妙屋X 安装\n' "$CYAN$BOLD" "11" "$NC"
   printf '  %s%2s)%s  Komari Lite\n' "$CYAN$BOLD" "12" "$NC"
   printf '  %s%2s)%s  NodeQuality\n' "$CYAN$BOLD" "13" "$NC"
@@ -3459,14 +3482,14 @@ main() {
     case "${choice:-}" in
       1)  act_bootstrap ;;
       2)  act_net_tune ;;
-      3)  act_tcpfit ;;
-      4)  act_bbrv3 ;;
+      3)  act_bbrv3 ;;
+      4)  act_tcpfit ;;
       5)  act_keysh ;;
-      6)  act_warpgo ;;
-      7)  act_ipv6 ;;
-      8)  act_docker ;;
-      9) act_embyproxy ;;
-      10) act_flyx ;;
+      6)  act_ipv6 ;;
+      7)  act_docker ;;
+      8) act_embyproxy ;;
+      9) act_flyx ;;
+      10) act_dstatus ;;
       11) act_miaomiaowux ;;
       12) act_lite ;;
       13) act_nodequality ;;
@@ -3515,6 +3538,7 @@ VPS 常用工具箱
   mmwx          妙妙屋X 主控安装（一键安装脚本）
   docker        安装 Docker（官方脚本）
   qc            安装/卸载 qc 快捷命令
+  dstatus       DStatus 面板安装（Docker 版，端口 5555）
   install       安装 qc 快捷命令，装完自动进入菜单
   uninstall     卸载 qc 快捷命令
   reinstall     重装系统 (会清空机器)
@@ -3544,6 +3568,7 @@ case "${1:-}" in
   mmwx|miaomiaowux) act_miaomiaowux ;;
   docker|dockerd)         act_docker ;;
   qc|cmd)                 act_qc_menu ;;
+  dstatus|dstatus-install) act_dstatus ;;
   install)
     # 装完直接进入菜单，省得再敲一次 qc
     if act_install_self; then
