@@ -1,5 +1,5 @@
 #!name=美团（修复版）
-#!desc=过滤美团广告。修复点：8 条脚本改走 GitHub 稳定源，移除 Surge 不兼容的 Map Local 内联写法。
+#!desc=过滤美团广告
 #!author=ZenmoFeiShi
 #!icon=https://raw.githubusercontent.com/sooyaaabo/IconLibrary/main/App/MeiTuan.png
 #!openUrl=https://apps.apple.com/app/id423084029
@@ -54,12 +54,6 @@ IP-CIDR6,2405:1480:1000:3::1e/128,REJECT,no-resolve
 IP-CIDR6,2405:1480:1000:4::15/128,REJECT,no-resolve
 IP-CIDR6,2402:4e00:40:40::2:373/128,REJECT,no-resolve
 URL-REGEX,"^http:\/\/103\.37\.155\.60\/fetch",REJECT
-
-# 说明：原模块的 [Map Local] 内联 data 写法是 Loon 专有语法，Surge 不支持。
-# 上面 [Rule] 中已 REJECT 全部 httpdns 域名，足以让 App 回退系统 DNS，效果等价，故移除。
-# 如果你实际用的是 Loon 且删掉后效果变差，可将下面这段取消注释恢复：
-# [Map Local]
-# (?i)^https?:\/\/(httpdns|httpdnsvip|httpdnsmultiapi|httpdnsmultiapivip)\.meituan\.com\/ data-type=text data="" status-code=200
 
 [Script]
 [美团]精简底部Tab栏 = type=http-response, pattern=(?i)^https?:\/\/apimobile\.meituan\.com\/aggroup\/indexTab, script-path=https://raw.githubusercontent.com/ZenmoFeiShi/Qx/refs/heads/main/MT.js, requires-body=true, timeout=60
