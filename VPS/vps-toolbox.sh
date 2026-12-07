@@ -16,7 +16,7 @@
 # ==============================================================================
 set -uo pipefail
 
-VERSION="3.61"
+VERSION="3.62"
 
 # 安装后的命令名
 CMD_NAME="qc"
@@ -3084,6 +3084,93 @@ act_docker() {
   fi
 }
 
+act_nginx() {
+  step "Nginx 安装 —— 高性能 Web 服务器 / 反向代理"
+  if command -v nginx >/dev/null 2>&1; then
+    ok "Nginx 已安装：$(nginx -v 2>&1)"
+    printf '    可执行文件: %s\n' "$(command -v nginx)"
+    local cpath
+    cpath=$(nginx -V 2>&1 | grep -oE -- '--conf-path=[^ ]+' | cut -d= -f2)
+    [ -z "$cpath" ] && cpath="/etc/nginx/nginx.conf"
+    printf '    配置文件  : %s\n' "$cpath"
+    printf '    服务状态  : '; systemctl is-active nginx 2>/dev/null || echo unknown
+    printf '    开机自启  : '; systemctl is-enabled nginx 2>/dev/null || echo disabled
+    echo
+    dim "  已安装，跳过（重装会覆盖配置，请先备份）"
+    dim "  常用命令："
+    dim "    nginx -t                  测试配置语法"
+    dim "    systemctl reload nginx    平滑重载配置"
+    dim "    systemctl restart nginx   重启"
+    return 0
+  fi
+
+  local mgr; mgr=$(_ssh_pkg_mgr)
+  [ "$mgr" = none ] && { err "未识别的包管理器，请手动安装 nginx"; return 1; }
+  info "包管理器：$mgr"
+  echo
+  dim "  将安装发行版官方源里的 nginx（稳定版）"
+  dim "  装完自动启动并设开机自启，默认监听 80"
+  echo
+  if ! confirm "确认安装？"; then warn "已取消"; return 0; fi
+
+  # apt 等锁（复用 v3.59 给 fail2ban 的那套）：系统更新/unattended-upgrades 常占锁
+  if [ "$mgr" = apt ]; then
+    local _wait=0 _holder
+    _holder=$(_apt_lock_holder)
+    while [ -n "$_holder" ] && [ "$_wait" -lt 24 ]; do
+      if [ "$_wait" -eq 0 ]; then
+        warn "检测到 apt 正被占用（系统更新/其他安装），等待锁释放..."
+        printf '%s\n' "$_holder" | sed 's/^/      /'
+      fi
+      _wait=$((_wait + 1)); sleep 5
+      _holder=$(_apt_lock_holder)
+    done
+    if [ -n "$_holder" ]; then
+      warn "等待 2 分钟后 apt 仍被占用，本次跳过安装"
+      dim "  稍后手动：apt-get install -y nginx"
+      return 0
+    fi
+  fi
+
+  step "执行安装（约 30 秒 - 2 分钟）"
+  local out rc=0
+  case "$mgr" in
+    apt)      apt-get update -qq 2>/dev/null || true
+              out=$(DEBIAN_FRONTEND=noninteractive apt-get install -y nginx 2>&1) || rc=$? ;;
+    dnf|yum)  out=$($mgr install -y nginx 2>&1) || rc=$? ;;
+    apk)      out=$(apk add --no-cache nginx 2>&1) || rc=$? ;;
+    zypper)   out=$(zypper --non-interactive install nginx 2>&1) || rc=$? ;;
+  esac
+  if [ "$rc" -ne 0 ]; then
+    warn "安装报错（退出码 $rc），输出如下："
+    printf '%s\n' "$out" | tail -8 | sed 's/^/    /'
+  fi
+
+  echo
+  if command -v nginx >/dev/null 2>&1; then
+    ok "Nginx 已安装：$(nginx -v 2>&1)"
+    if command -v systemctl >/dev/null 2>&1; then
+      systemctl enable --now nginx >/dev/null 2>&1 || warn "启动失败，检查 80 端口是否被占用"
+      printf '    服务状态  : '; systemctl is-active nginx 2>/dev/null || echo inactive
+      printf '    开机自启  : '; systemctl is-enabled nginx 2>/dev/null || echo disabled
+    fi
+    echo
+    dim "  配置目录  : /etc/nginx/（站点配置在 conf.d/ 与 sites-enabled/）"
+    dim "  测试配置  : nginx -t"
+    dim "  重载配置  : systemctl reload nginx"
+    # 端口占用提醒：这 Machines 上 80/443 可能已被面板容器占用
+    if command -v ss >/dev/null 2>&1 && ss -tln 2>/dev/null | grep -qE ':80 |:443 '; then
+      echo
+      warn "检测到 80/443 已被占用（如面板容器），nginx 可能起不来"
+      dim "  处理：改 nginx 监听端口，或停掉占用端口的服务"
+    fi
+  else
+    err "安装失败，nginx 命令仍不存在"
+    dim "  请检查软件源，或手动：apt-get install -y nginx"
+    return 1
+  fi
+}
+
 act_flyx() {
   step "Flyx 面板 —— 一键安装脚本（kure29/flyx）"
   info "发布页：https://github.com/kure29/flyx/releases/latest"
@@ -3440,7 +3527,7 @@ banner() {
     printf '  %s✔%s %s 命令已安装，任何地方输入 %s%s%s 即可打开本菜单\n' \
       "$GREEN" "$NC" "$CMD_NAME" "$BOLD" "$CMD_NAME" "$NC"
   else
-    printf '  %s提示：选 19 安装 %s%s%s 命令，以后直接敲 %s%s%s 进菜单%s\n' \
+    printf '  %s提示：选 20 安装 %s%s%s 命令，以后直接敲 %s%s%s 进菜单%s\n' \
       "$DIM" "$BOLD" "$CMD_NAME" "$NC" "$BOLD" "$CMD_NAME" "$NC" "$NC"
   fi
   echo
@@ -3464,9 +3551,10 @@ menu() {
   printf '  %s%2s)%s  iperf3 服务端\n' "$CYAN$BOLD" "15" "$NC"
   printf '  %s%2s)%s  Speedtest 测速\n' "$CYAN$BOLD" "16" "$NC"
   printf '  %s%2s)%s  aria2 下载工具\n' "$CYAN$BOLD" "17" "$NC"
-  printf '  %s%2s)%s  查看系统状态汇总\n' "$CYAN$BOLD" "18" "$NC"
-  printf '  %s%2s)%s  安装/卸载 qc 快捷命令\n' "$CYAN$BOLD" "19" "$NC"
-  printf '  %s%2s)%s  %s重装系统 (DD)%s\n' "$CYAN$BOLD" "20" "$NC" "$RED" "$NC"
+  printf '  %s%2s)%s  Nginx 安装\n' "$CYAN$BOLD" "18" "$NC"
+  printf '  %s%2s)%s  查看系统状态汇总\n' "$CYAN$BOLD" "19" "$NC"
+  printf '  %s%2s)%s  安装/卸载 qc 快捷命令\n' "$CYAN$BOLD" "20" "$NC"
+  printf '  %s%2s)%s  %s重装系统 (DD)%s\n' "$CYAN$BOLD" "21" "$NC" "$RED" "$NC"
   printf '  %s%2s)%s  %s退出%s\n' "$CYAN$BOLD" "0" "$NC" "$DIM" "$NC"
   hr
 }
@@ -3476,7 +3564,7 @@ main() {
   while true; do
     banner
     menu
-    if ! ask "  ${BOLD}请输入选项${NC} [0-20]: " choice; then
+    if ! ask "  ${BOLD}请输入选项${NC} [0-21]: " choice; then
       printf '\n  %s输入结束，退出%s\n\n' "$CYAN" "$NC"; exit 0
     fi
     case "${choice:-}" in
@@ -3497,9 +3585,10 @@ main() {
       15) act_iperf3 ;;
       16) act_speedtest ;;
       17) act_aria2 ;;
-      18) act_status ;;
-      19) act_qc_menu ;;
-      20) act_reinstall ;;
+      18) act_nginx ;;
+      19) act_status ;;
+      20) act_qc_menu ;;
+      21) act_reinstall ;;
 
       0|q|Q|quit|exit) printf '\n  %s再见%s\n\n' "$CYAN" "$NC"; exit 0 ;;
       "") continue ;;
@@ -3537,6 +3626,7 @@ VPS 常用工具箱
   flyx          Flyx 面板 —— 一键安装脚本（kure29/flyx）
   mmwx          妙妙屋X 主控安装（一键安装脚本）
   docker        安装 Docker（官方脚本）
+  nginx         安装 Nginx（发行版官方源，含服务自启）
   qc            安装/卸载 qc 快捷命令
   dstatus       DStatus 面板安装（Docker 版，端口 5555）
   install       安装 qc 快捷命令，装完自动进入菜单
@@ -3567,6 +3657,7 @@ case "${1:-}" in
   flyx|flyxpanel) act_flyx ;;
   mmwx|miaomiaowux) act_miaomiaowux ;;
   docker|dockerd)         act_docker ;;
+  nginx|nginx-install)    act_nginx ;;
   qc|cmd)                 act_qc_menu ;;
   dstatus|dstatus-install) act_dstatus ;;
   install)
