@@ -66,7 +66,7 @@ https://raw.githubusercontent.com/Masamisuki/Tool/main/Rules/AppleCN.list, polic
 https://raw.githubusercontent.com/Masamisuki/Tool/main/Rules/AI.list, policy=Intelligence, tag=AI, enabled=true
 https://raw.githubusercontent.com/Masamisuki/Tool/main/Rules/Telegram.list, policy=Telegram, tag=Telegram, enabled=true
 https://raw.githubusercontent.com/Masamisuki/Tool/main/Rules/YouTube.list, policy=YouTube, tag=YouTube, enabled=true
-https://raw.githubusercontent.com/Masamisuki/Tool/main/Rules/Emby.list, policy=Emby, tag=Emby, enabled=true
+https://raw.githubusercontent.com/Masamisuki/Tool/main/Rules/emby.list, policy=Emby, tag=Emby, enabled=true
 https://raw.githubusercontent.com/Masamisuki/Tool/main/Rules/ProxyGFW.list, policy=Global, tag=ProxyGFW, enabled=true
 https://raw.githubusercontent.com/Masamisuki/Tool/main/Rules/Lan.list, policy=DIRECT, tag=LAN, enabled=true
 https://raw.githubusercontent.com/Masamisuki/Tool/main/Rules/FILTER_REGION.list, policy=DIRECT, tag=CN REGION, enabled=true
