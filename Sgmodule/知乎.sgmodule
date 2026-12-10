@@ -1,12 +1,16 @@
 #!name=知乎（修正版）
-#!desc=在奶思原版基础上修正：① 作者转换脚本把 1 条 Body Rewrite 注释掉并标注「Surge 无等价语法」，这句是错的（iOS 5.14+ 支持 http-response-jq），已恢复且改成型安全写法；② 删掉 [Rule] 里重复的 5 组共 10 行。其余规则一字未改。某些 App 需清缓存或重装才生效。
+#!desc=在奶思原版基础上修正：① 删掉原版第一条 USER-AGENT,"AVOS*",REJECT——它不带域名限定是全局匹配，会把知乎的 metrics 上报、www 页面、B 站 API、闲鱼接口全部拒掉，导致 App 疯狂重试（Surge 报每秒 575 个请求）；② 恢复被作者注释掉的 1 条 Body Rewrite（「Surge 无等价语法」是错的，iOS 5.14+ 支持）；③ [Rule] 去重 5 组 10 行；④ MITM 补 zhstatic / page-info。其余规则一字未改。
 #!author=奶思 / 修正 LHC
 #!category=去广告
 #!date=2026-12-10
+#!version=2
 #############################################
 
 [Rule]
-USER-AGENT,"AVOS*",REJECT
+# 【LHC 已删除原版第一条 USER-AGENT,"AVOS*",REJECT】
+# Surge 的 USER-AGENT 规则不带域名限定，是全局匹配：任何主机只要 UA 以 AVOS 开头就整条拒绝。
+# 实测会误杀知乎自己的 api.zhihu.com/metrics/report、www.zhihu.com、api.bilibili.com/x/web-interface/nav
+# 和 acs.m.goofish.com（闲鱼）。metrics 被拒后 App 立刻重试，造成每秒数百次请求的告警风暴。
 DOMAIN,appcloud.zhihu.com,REJECT
 DOMAIN,appcloud2.in.zhihu.com,REJECT
 DOMAIN,mqtt.zhihu.com,REJECT
