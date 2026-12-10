@@ -70,24 +70,68 @@ function legacyStoredKey(id: string): string {
   return typeof found?.key === "string" ? found.key : ""
 }
 
+/**
+ * 凭据解析缓存。needsSetup() → instanceIsReady() → getInstanceKey() 会被
+ * tick()/tickTraffic() 每秒问到一次，每次都去 Keychain.get（不可用时还要反序列化
+ * 整份 instances 明文）纯属浪费。凭据只从下面的写入点变化，写到就整表失效。
+ */
+const instanceKeyCache = new Map<string, string>()
+
+function invalidateInstanceKeys() {
+  instanceKeyCache.clear()
+}
+
 /** Keychain 不可用时只读取尚未迁移的旧 Storage 值，绝不创建新的明文凭据。 */
 export function getInstanceKey(id: string): string {
-  return keychainGet(id) ?? legacyStoredKey(id)
+  const cached = instanceKeyCache.get(id)
+  if (cached !== undefined) return cached
+  const value = keychainGet(id) ?? legacyStoredKey(id)
+  instanceKeyCache.set(id, value)
+  return value
 }
 
 export function setInstanceKey(id: string, value: string): boolean {
   try {
+    invalidateInstanceKeys()
     if (typeof Keychain === "undefined") return false
-    if (!value) return Keychain.remove(credentialKey(id))
-    return Keychain.set(credentialKey(id), value) && Keychain.get(credentialKey(id)) === value
+    if (!value) {
+      // 用户主动清空：钥匙串与旧明文都要抹掉，否则 getInstanceKey 会从明文兜底把 Key 复活
+      const removed = Keychain.remove(credentialKey(id))
+      dropLegacyPlaintextKey(id)
+      return removed
+    }
+    const ok = Keychain.set(credentialKey(id), value) && Keychain.get(credentialKey(id)) === value
+    // 真正进了钥匙串，旧的明文副本就没有存在价值了
+    if (ok) dropLegacyPlaintextKey(id)
+    return ok
   } catch {
+    invalidateInstanceKeys()
     return false
   }
 }
 
+/** 抹掉旧版以明文存在 Storage 里的 key（迁移成功或用户清空时调用） */
+function dropLegacyPlaintextKey(id: string) {
+  try {
+    const raw = Storage.get(INSTANCES_KEY)
+    if (!Array.isArray(raw)) return
+    const items = raw as StoredSurgeInstance[]
+    if (!items.some((item) => item?.id === id && typeof item.key === "string")) return
+    const next = items.map((item) => {
+      if (item?.id !== id || item.key === undefined) return item
+      const { key: _dropped, ...rest } = item
+      return rest
+    })
+    Storage.set(INSTANCES_KEY, next)
+  } catch {}
+}
+
 export function removeInstanceKey(id: string): boolean {
   try {
-    return typeof Keychain === "undefined" ? false : Keychain.remove(credentialKey(id))
+    instanceKeyCache.delete(id)
+    const ok = typeof Keychain === "undefined" ? false : Keychain.remove(credentialKey(id))
+    dropLegacyPlaintextKey(id)
+    return ok
   } catch {
     return false
   }
@@ -157,6 +201,8 @@ export function loadInstanceState(): { instances: SurgeInstance[]; activeId: str
   // 钥匙串根本不可用时一直提示，别让用户以为 Key 已经安全存进去了
   const keychainOk = keychainRead("__probe__").ok
   credentialWarning = keychainOk ? null : KEYCHAIN_UNAVAILABLE_WARNING
+  // 每次重新载入都是「凭据可能已变」的时机（外部写入、重启、迁移），先清缓存
+  invalidateInstanceKeys()
   if (Array.isArray(raw)) {
     // 单条脏数据不该把整份配置丢掉：逐条修复，能救的都留下，按 id 去重
     const seen = new Set<string>()
@@ -215,6 +261,7 @@ export function loadInstanceState(): { instances: SurgeInstance[]; activeId: str
   else {
     Storage.set(INSTANCES_KEY, [{ ...inst, key: legacyKey }])
     Storage.set(ACTIVE_ID_KEY, inst.id)
+    invalidateInstanceKeys()
   }
   Storage.remove(LEGACY_CONFIG_KEY)
   Storage.remove(LEGACY_HISTORY_KEY)
@@ -245,6 +292,8 @@ export function persistInstanceState(instances: SurgeInstance[], activeId: strin
     )?.key
     return fallback ? { ...instance, key: fallback } : instance
   })
+  // 明文可能刚被写入或移除，凭据解析缓存必须失效
+  invalidateInstanceKeys()
   Storage.set(INSTANCES_KEY, stored)
   Storage.set(ACTIVE_ID_KEY, activeId)
 }

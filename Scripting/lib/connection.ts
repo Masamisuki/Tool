@@ -8,7 +8,9 @@ export function normalizeHost(host: string): string {
 }
 
 export function hostForUrl(host: string): string {
-  const value = normalizeHost(host).replace(/%(?!25)/, "%25")
+  const value = normalizeHost(host)
+    // 每个未转义的 % 都要处理：缺 /g 时只有第一个 % 被转义，剩下的仍是非法 URL
+    .replace(/%(?!25)/g, "%25")
   return value.includes(":") ? `[${value}]` : value
 }
 

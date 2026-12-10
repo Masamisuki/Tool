@@ -13,6 +13,12 @@ const REFRESH_MS = REFRESH_MINUTES * 60_000
 /** 缓存超过这个时长才标记为「缓存」：给系统推迟刷新的余量，避免刚刷新就显示成缓存 */
 const FRESH_WINDOW_MS = REFRESH_MS + 7 * 60_000
 
+/**
+ * 点按小组件时跳回的页面地址。绝不能硬编码脚本名：用户重命名脚本后
+ * scripting:///run/Surge%20Panel 会直接失效。Script.name 就是当前名称。
+ */
+const OPEN_URL = `scripting:///run/${encodeURIComponent(Script.name)}`
+
 function propsOf(snapshot: WidgetSnapshot, settings: WidgetSettings): WidgetViewProps {
   const fresh = snapshot.ts > 0 && Date.now() - snapshot.ts < FRESH_WINDOW_MS
   const live = fresh && snapshot.connected
@@ -21,39 +27,48 @@ function propsOf(snapshot: WidgetSnapshot, settings: WidgetSettings): WidgetView
     live,
     errorText: live ? "" : snapshot.error,
     settings,
+    openURL: OPEN_URL,
   }
 }
 
-function AccessoryInline({ snapshot }: { snapshot: WidgetSnapshot }) {
-  if (!snapshot.connected) return <Text>Surge 离线</Text>
-  return <Text>{`Surge ↓ ${formatBytes(snapshot.inSpeed, 0)}/s`}</Text>
+/** 锁屏三态与桌面同尺寸视图共用同一套新鲜度判定，不要各算各的 */
+function AccessoryInline({ props, url }: { props: WidgetViewProps; url: string }) {
+  const { snapshot, live } = props
+  // 数据可能来自缓存：用 ≥ 前缀而不是「离线」，避免把「旧但有效」误报成断连
+  const prefix = live ? "" : "≥ "
+  if (!snapshot) return <Text widgetURL={url}>Surge 待配置</Text>
+  if (!snapshot.connected) return <Text widgetURL={url}>{`${prefix}Surge 离线`}</Text>
+  return <Text widgetURL={url}>{`${prefix}Surge ↓ ${formatBytes(snapshot.inSpeed, 0)}/s`}</Text>
 }
 
-function AccessoryCircular({ snapshot }: { snapshot: WidgetSnapshot }) {
+function AccessoryCircular({ props, url }: { props: WidgetViewProps; url: string }) {
+  const { snapshot, live } = props
+  const connected = !!snapshot?.connected
   return (
-    <VStack alignment="center" spacing={0}>
-      <Image systemName={snapshot.connected ? "speedometer" : "exclamationmark.circle"} />
+    <VStack alignment="center" spacing={0} widgetURL={url}>
+      <Image systemName={connected ? "speedometer" : "exclamationmark.circle"} />
       <Text font="caption2" fontWeight="bold">
-        {snapshot.connected ? formatBytes(snapshot.inSpeed, 0) : "—"}
+        {snapshot && connected ? `${live ? "" : "≥ "}${formatBytes(snapshot.inSpeed, 0)}` : "—"}
       </Text>
     </VStack>
   )
 }
 
-function AccessoryRectangular({ snapshot }: { snapshot: WidgetSnapshot }) {
-  const requests = snapshot.activeRequests < 0 ? "—" : String(Math.round(snapshot.activeRequests))
+function AccessoryRectangular({ props, url }: { props: WidgetViewProps; url: string }) {
+  const { snapshot, live, errorText } = props
+  const requests = !snapshot || snapshot.activeRequests < 0 ? "—" : String(Math.round(snapshot.activeRequests))
   return (
-    <VStack alignment="leading" spacing={1}>
+    <VStack alignment="leading" spacing={1} widgetURL={url}>
       <Text font="headline" fontWeight="bold">
-        {snapshot.instance || "Surge Panel"}
+        {snapshot?.instance || "Surge Panel"}
       </Text>
       <Text font="caption">
-        {snapshot.connected
-          ? `↓ ${formatBytes(snapshot.inSpeed, 0)}/s · ↑ ${formatBytes(snapshot.outSpeed, 0)}/s`
-          : "暂无数据"}
+        {snapshot && snapshot.connected
+          ? `${live ? "" : "≥ "}↓ ${formatBytes(snapshot.inSpeed, 0)}/s · ↑ ${formatBytes(snapshot.outSpeed, 0)}/s`
+          : errorText || "暂无数据"}
       </Text>
       <Text font="caption2">
-        {snapshot.connected ? `${requests} 请求 · 累计 ${formatBytes(snapshot.totalIn, 0)}` : "先运行一次 Surge Panel"}
+        {snapshot && snapshot.connected ? `${requests} 请求 · 累计 ${formatBytes(snapshot.totalIn, 0)}` : "先运行一次 Surge Panel"}
       </Text>
     </VStack>
   )
@@ -63,16 +78,16 @@ function WidgetView({ snapshot, settings }: { snapshot: WidgetSnapshot; settings
   const family = String(Widget.family || "systemMedium").toLowerCase()
   const props = propsOf(snapshot, settings)
 
-  if (family.includes("accessoryinline")) return <AccessoryInline snapshot={snapshot} />
-  if (family.includes("accessorycircular")) return <AccessoryCircular snapshot={snapshot} />
-  if (family.includes("accessoryrectangular")) return <AccessoryRectangular snapshot={snapshot} />
+  if (family.includes("accessoryinline")) return <AccessoryInline props={props} url={OPEN_URL} />
+  if (family.includes("accessorycircular")) return <AccessoryCircular props={props} url={OPEN_URL} />
+  if (family.includes("accessoryrectangular")) return <AccessoryRectangular props={props} url={OPEN_URL} />
 
   if (!props.snapshot) {
     return (
       <VStack
         frame={{ maxWidth: "infinity", maxHeight: "infinity" }}
         widgetBackground="systemBackground"
-        widgetURL="scripting:///run/Surge%20Panel"
+        widgetURL={OPEN_URL}
       >
         <EmptyState
           title="暂无数据"
@@ -85,9 +100,11 @@ function WidgetView({ snapshot, settings }: { snapshot: WidgetSnapshot; settings
   // 用精确匹配而非 includes("large")：后者会把 iOS 27+ 的
   // systemExtraLargePortrait 一并吞进来，属于隐式误判。这里显式决定：
   // 超大组件信息与系统大组件一致用 LargeView；未知 family 安全降级到 MediumView。
-  if (family === "systemsmall") return <SmallView {...props} />
-  if (family === "systemlarge" || family === "systemextralargeportrait") return <LargeView {...props} />
-  return <MediumView {...props} />
+  if (family === "systemsmall") return <SmallView {...props} openURL={OPEN_URL} />
+  if (family === "systemlarge" || family === "systemextralargeportrait") {
+    return <LargeView {...props} openURL={OPEN_URL} />
+  }
+  return <MediumView {...props} openURL={OPEN_URL} />
 }
 
 /**

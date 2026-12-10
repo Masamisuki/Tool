@@ -27,9 +27,6 @@ const PREFS_KEY = "surge_panel_prefs"
 const TRAFFIC_TIMEOUT_SEC = 6
 const METRICS_TIMEOUT_SEC = 5
 
-/** 与 widgetCache.ts 的 CURVE_POINTS 保持一致 */
-const CURVE_POINTS = 24
-
 export type LiveSnapshotResult = {
   /** 取到新数据的快照；失败时为 null，调用方应回退到缓存快照 */
   snapshot: WidgetSnapshot | null
@@ -93,34 +90,6 @@ function aggregateSpeeds(traffic: TrafficSnapshot): { inSpeed: number; outSpeed:
   return { inSpeed, outSpeed }
 }
 
-/** 同一时间窗口内的重复刷新只改末点，避免曲线被刷成假毛刺 */
-const CURVE_MIN_GAP_MS = 60_000
-
-/**
- * 在旧曲线的尾巴上追加本次采样。
- * 面板曲线 = 24 个点 × 1 秒；小组件曲线 = 24 个点 × 刷新间隔（默认 5 分钟），
- * 所以每个点必须带时间戳，否则两组数据的横轴含义完全不同。
- */
-function nextCurve(
-  prev: WidgetSnapshot,
-  speeds: { inSpeed: number; outSpeed: number },
-  now: number
-): { t: number; inSpeed: number; outSpeed: number }[] {
-  const points: { t: number; inSpeed: number; outSpeed: number }[] = []
-  const size = Math.min(prev.down.length, prev.up.length)
-  for (let i = 0; i < size; i++) {
-    points.push({ t: prev.curveAt[i] ?? 0, inSpeed: prev.down[i], outSpeed: prev.up[i] })
-  }
-  const last = points.length > 0 ? points[points.length - 1] : null
-  if (last && last.t > 0 && now - last.t < CURVE_MIN_GAP_MS) {
-    last.inSpeed = speeds.inSpeed
-    last.outSpeed = speeds.outSpeed
-  } else {
-    points.push({ t: now, inSpeed: speeds.inSpeed, outSpeed: speeds.outSpeed })
-  }
-  return points.slice(-CURVE_POINTS)
-}
-
 function readHideAddresses(): boolean {
   const saved = Storage.get(PREFS_KEY) as { hideAddresses?: boolean } | null
   return saved?.hideAddresses === true
@@ -164,7 +133,7 @@ export async function fetchLiveSnapshot(): Promise<LiveSnapshotResult> {
           inSpeed: Math.max(prev.peakIn, speeds.inSpeed),
           outSpeed: Math.max(prev.peakOut, speeds.outSpeed),
         },
-        speedHistory: nextCurve(prev, speeds, now),
+        speedHistory: [],
         running: true,
         error: null,
         updatedAt: now,

@@ -8,6 +8,8 @@ import {
   Spacer,
   Text,
   TextField,
+  useEffect,
+  useRef,
   useState,
   VStack,
 } from "scripting"
@@ -26,7 +28,7 @@ import {
 import { formatRequestDateTime, isIpAddress, isPublicIp, surgeTimestampToMs } from "../lib/metrics"
 import { GeoIpInline, GeoIpRows, geoDbDatesText } from "../components/GeoIp"
 import { UnsupportedApiNotice } from "../components/ApiUnsupported"
-import { useStoreSelector } from "../lib/store"
+import { useStoreSelector, getState } from "../lib/store"
 import { useTabAutoRefresh } from "../lib/liveCache"
 import { connectErrorText, TONES } from "../lib/ui"
 import { BARE_ROW, EmptyState, IconBadge, InfoRow, LIST_STYLE, SearchField, Tag } from "../components/Kit"
@@ -49,6 +51,14 @@ export function DnsView() {
   const [geoResult, setGeoResult] = useState<GeoIpResult | null>(null)
   const [geoError, setGeoError] = useState<string | null>(null)
   const [geoUnsupported, setGeoUnsupported] = useState<unknown>(null)
+  // flushed 提示的自动消退定时器：卸载时要清，否则会在已卸载组件上 setState
+  const flushedTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
+
+  useEffect(() => {
+    return () => {
+      if (flushedTimer.current !== null) clearTimeout(flushedTimer.current)
+    }
+  }, [])
 
   async function runGeoLookup() {
     const ip = geoInput.trim().replace(/^\[|\]$/g, "")
@@ -89,13 +99,18 @@ export function DnsView() {
   }
 
   async function load() {
+    // 响应落地前校验连接未变：否则切实例后旧响应会盖掉新实例的缓存列表
+    const cfg = config
+    const fresh = () => getState().config === cfg
     try {
-      const r = await getDns(config)
-      setCache(asDnsList(r.dnsCache))
-      setLocal(asDnsList(r.local))
+      const r = await getDns(cfg)
+      if (!fresh()) return
+      // 空响应体时 request() 返回 undefined，不能直接解引用
+      setCache(asDnsList(r?.dnsCache))
+      setLocal(asDnsList(r?.local))
       setError(null)
-      setFlushed(false)
     } catch (e) {
+      if (!fresh()) return
       setError(surgeApiErrorMessage(e))
     }
   }
@@ -105,8 +120,16 @@ export function DnsView() {
   async function doFlush() {
     try {
       await flushDns(config)
-      setFlushed(true)
       await load()
+      // 刷新成功提示必须在 load 之后置位：load 本身不再碰 flushed，
+      // 否则刚设置的「已清除并重新加载」会立刻被清掉（旧实现的提示是死代码）
+      setFlushed(true)
+      // 短提示自己消退；先清掉上一个定时器，避免连点叠加
+      if (flushedTimer.current !== null) clearTimeout(flushedTimer.current)
+      flushedTimer.current = setTimeout(() => {
+        flushedTimer.current = null
+        setFlushed(false)
+      }, 4000)
     } catch (e) {
       setError(surgeApiErrorMessage(e))
     }
@@ -189,14 +212,19 @@ export function DnsView() {
           />
         ) : null}
       </Section>
-      {error ? (
+      {/* 有旧数据时用顶部横幅提示本次刷新失败；首屏失败交给下面的空态，避免重复提示 */}
+      {error && cache !== null ? (
         <Section>
           <Text font={14} foregroundStyle="systemRed">{connectErrorText(error, "加载失败")}</Text>
         </Section>
       ) : null}
       {cache === null ? (
         <Section>
-          <EmptyState icon="hourglass" title="加载中…" />
+          {error ? (
+            <EmptyState icon="exclamationmark.triangle" title="加载失败" message={connectErrorText(error, "无法读取 DNS 缓存")} />
+          ) : (
+            <EmptyState icon="hourglass" title="加载中…" />
+          )}
         </Section>
       ) : shownLocal.length > 0 ? (
         <Section header={<Text>{`静态 Host · ${shownLocal.length}`}</Text>}>

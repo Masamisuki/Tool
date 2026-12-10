@@ -15,7 +15,7 @@ import {
   useState,
   VStack,
 } from "scripting"
-import { Card, IconBadge, PAGE_BG, SectionHeader, Tag, ValueText } from "../components/Kit"
+import { Card, IconBadge, pageBg, SectionHeader, Tag, ValueText } from "../components/Kit"
 import { openActivity, savePrefs, useStoreSelector } from "../lib/store"
 import { reloadProfile, surgeApiErrorMessage } from "../lib/surgeApi"
 import {
@@ -108,7 +108,7 @@ export function MemoryDiagView() {
         axes="vertical"
         navigationTitle="内存诊断"
         navigationBarTitleDisplayMode="inline"
-        background={PAGE_BG}
+        background={pageBg()}
         toolbar={{ confirmationAction: <Button title="完成" action={dismiss} /> }}
         confirmationDialog={{
           isPresented: confirmReload,

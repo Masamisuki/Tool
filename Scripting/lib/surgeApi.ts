@@ -578,13 +578,15 @@ export function formatProfileValue(value: string): string {
   return parts.join(",\n")
 }
 
-// [Proxy Group] 顺序和图标都要拉整份配置才能解析，代价高且只在配置重载时才会变。
-// 缓存到内存：面板内重载配置会失效；Surge 侧改配置后可下拉刷新强制重取。
-let proxyGroupOrderCache: {
+type ProxyGroupMeta = {
   key: string
   order: string[]
   icons: Record<string, string>
-} | null = null
+}
+
+// [Proxy Group] 顺序和图标都要拉整份配置才能解析，代价高且只在配置重载时才会变。
+// 缓存到内存：面板内重载配置会失效；Surge 侧改配置后可下拉刷新强制重取。
+let proxyGroupOrderCache: ProxyGroupMeta | null = null
 
 function configCacheKey(c: SurgeConfig): string {
   return `${c.protocol}://${c.host.trim()}:${c.port.trim()}`
@@ -592,21 +594,37 @@ function configCacheKey(c: SurgeConfig): string {
 
 export function invalidateProfileCache() {
   proxyGroupOrderCache = null
+  proxyGroupMetaInflight = null
 }
+
+/** 同一份配置的并发请求只发一次：PoliciesView 会同时要顺序和 icon，force 时两路会各自拉整份配置 */
+let proxyGroupMetaInflight: { key: string; promise: Promise<ProxyGroupMeta> } | null = null
 
 /** 一次拉取整份配置，同时解析组顺序与 icon-url，避免重复请求 */
 async function loadProxyGroupMeta(c: SurgeConfig, force: boolean) {
   const key = configCacheKey(c)
-  if (!force && proxyGroupOrderCache?.key === key) return proxyGroupOrderCache
-  const raw = await getCurrentProfile(c)
-  const profile = typeof raw === "string" ? raw : (raw.profile ?? "")
-  const meta = {
-    key,
-    order: parseProxyGroupOrder(profile),
-    icons: parsePolicyGroupIcons(profile),
+  const cached = proxyGroupOrderCache?.key === key ? proxyGroupOrderCache : null
+  if (!force && cached) return cached
+  if (proxyGroupMetaInflight?.key === key) return proxyGroupMetaInflight.promise
+
+  const promise = (async () => {
+    const raw = await getCurrentProfile(c)
+    const profile = typeof raw === "string" ? raw : (raw.profile ?? "")
+    const meta = {
+      key,
+      order: parseProxyGroupOrder(profile),
+      icons: parsePolicyGroupIcons(profile),
+    }
+    proxyGroupOrderCache = meta
+    return meta
+  })()
+  proxyGroupMetaInflight = { key, promise }
+  try {
+    return await promise
+  } finally {
+    // 无论成功失败都释放，失败时下一次调用才会真的重试
+    if (proxyGroupMetaInflight?.promise === promise) proxyGroupMetaInflight = null
   }
-  proxyGroupOrderCache = meta
-  return meta
 }
 
 export async function getProxyGroupOrder(c: SurgeConfig, force = false): Promise<string[]> {
@@ -776,6 +794,8 @@ export const lookupGeoIp = (c: SurgeConfig, ip: string) =>
 
 // 连接详情会反复打开同一远端，查询结果按实例缓存；「不支持」只记 1 分钟，重启 / 升级引擎后能自动恢复
 const geoIpCache = new Map<string, GeoIpResult>()
+// 同一 IP 的并发查询只发一次：连接/DNS 列表里同一远端多行会把同一个请求打多遍
+const geoIpInflight = new Map<string, Promise<GeoIpResult | null>>()
 const geoIpUnsupportedAt = new Map<string, number>()
 const UNSUPPORTED_TTL_MS = 60_000
 
@@ -794,17 +814,29 @@ export async function lookupGeoIpCached(c: SurgeConfig, ip: string): Promise<Geo
   const key = `${scope}|${ip}`
   const hit = geoIpCache.get(key)
   if (hit) return hit
-  try {
-    const r = await lookupGeoIp(c, ip)
-    if (geoIpCache.size >= 500) geoIpCache.clear()
-    geoIpCache.set(key, r)
-    return r
-  } catch (e) {
-    if (surgeApiErrorKind(e) === "unsupported") {
-      geoIpUnsupportedAt.set(scope, Date.now())
-      return null
+  const pending = geoIpInflight.get(key)
+  if (pending) return pending
+
+  const task = (async (): Promise<GeoIpResult | null> => {
+    try {
+      const r = await lookupGeoIp(c, ip)
+      if (geoIpCache.size >= 500) geoIpCache.clear()
+      geoIpCache.set(key, r)
+      return r
+    } catch (e) {
+      if (surgeApiErrorKind(e) === "unsupported") {
+        geoIpUnsupportedAt.set(scope, Date.now())
+        return null
+      }
+      throw e
     }
-    throw e
+  })()
+  geoIpInflight.set(key, task)
+  try {
+    return await task
+  } finally {
+    // 失败也要释放，否则这个 IP 会永久停在「正在查询」
+    geoIpInflight.delete(key)
   }
 }
 

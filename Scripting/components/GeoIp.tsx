@@ -11,9 +11,12 @@ export function useGeoIp(ip: string | null): { result: GeoIpResult | null; error
   const [state, setState] = useState<{ result: GeoIpResult | null; error: string | null }>({ result: null, error: null })
 
   useEffect(() => {
-    setState({ result: null, error: null })
-    if (!ip || !isPublicIp(ip) || isGeoIpUnsupported(config)) return
+    if (!ip || !isPublicIp(ip) || isGeoIpUnsupported(config)) {
+      setState({ result: null, error: null })
+      return
+    }
     let cancelled = false
+    // 不先清空：切 IP 时保留旧结果（stale-while-revalidate），避免列表里每行闪一下空白
     lookupGeoIpCached(config, ip)
       .then((result) => {
         if (!cancelled) setState({ result, error: null })

@@ -12,6 +12,19 @@ import {
 } from "scripting"
 import { cardBackground, controlSurface, HERO_GRADIENT, HERO_SHADOW, PAGE_BACKDROP, roundedShape, TONES, UI, type Tone } from "../lib/ui"
 
+// Animation.snappy() 每次渲染新建一个动画对象，会让 diff 判定为「变了」；提到模块级只建一次
+const SNAPPY = Animation.snappy()
+
+// 卡片背景 / 圆角对象同理：渲染期新建会让每帧 diff 判定为变化。
+// 颜色是有限集合（每种 tone 一个），预建成本几乎为零。
+const CARD_BG = cardBackground(UI.cardRadius, UI.cardBg)
+const TILE_BG = cardBackground(UI.tileRadius)
+const CARD_SHAPE = roundedShape()
+const HERO_SHAPE = roundedShape(26)
+const TONE_CARD_BG: Record<Tone, ReturnType<typeof cardBackground>> = Object.fromEntries(
+  (Object.keys(TONES) as Tone[]).map((t) => [t, cardBackground(UI.cardRadius, TONES[t].soft)])
+) as Record<Tone, ReturnType<typeof cardBackground>>
+
 export function Card({
   children,
   spacing = UI.cardSpacing,
@@ -31,8 +44,8 @@ export function Card({
       spacing={spacing}
       padding={padding}
       frame={{ maxWidth: "infinity", alignment: "leading" }}
-      background={cardBackground(UI.cardRadius, tone ? TONES[tone].soft : UI.cardBg)}
-      contentShape={roundedShape()}
+      background={tone ? TONE_CARD_BG[tone] : CARD_BG}
+      contentShape={CARD_SHAPE}
       onTapGesture={onTap}
     >
       {children}
@@ -47,10 +60,10 @@ export function HeroCard({ children, onTap }: { children: any; onTap?: () => voi
       spacing={14}
       padding={18}
       frame={{ maxWidth: "infinity", alignment: "leading" }}
-      background={{ style: HERO_GRADIENT, shape: roundedShape(26) }}
+      background={{ style: HERO_GRADIENT, shape: HERO_SHAPE }}
       shadow={HERO_SHADOW}
       foregroundStyle="white"
-      contentShape={roundedShape(26)}
+      contentShape={HERO_SHAPE}
       onTapGesture={onTap}
     >
       {children}
@@ -177,7 +190,7 @@ export function ValueText({
         lineLimit={1}
         minScaleFactor={0.6}
         contentTransition="numericText"
-        animation={{ animation: Animation.snappy(), value }}
+        animation={{ animation: SNAPPY, value }}
       >
         {value}
       </Text>
@@ -220,7 +233,7 @@ export function MetricTile({
       spacing={10}
       padding={14}
       frame={{ maxWidth: "infinity", alignment: "leading" }}
-      background={cardBackground(UI.tileRadius)}
+      background={TILE_BG}
       contentShape={roundedShape(UI.tileRadius)}
       onTapGesture={onTap}
     >
@@ -273,7 +286,7 @@ export function ChipBar<T extends string>({
               {...(on ? { background: { style: TONES.accent.fg, shape: "capsule" as const } } : controlSurface("capsule"))}
               contentShape="capsule"
               onTapGesture={() => onChange(it.id)}
-              animation={{ animation: Animation.snappy(), value: on }}
+              animation={{ animation: SNAPPY, value: on }}
             >
               {it.icon ? (
                 <Image systemName={it.icon} font={12} foregroundStyle={on ? "white" : "secondaryLabel"} />
@@ -337,6 +350,8 @@ export function InfoRow({ label, value, selectable, mono }: { label: string; val
         font={14}
         fontDesign={mono ? "monospaced" : undefined}
         lineLimit={selectable ? undefined : 2}
+        // selectable 原本只改了 lineLimit，从未把 textSelection 传下去，导致「可复制」完全无效
+        textSelection={selectable}
         minScaleFactor={0.7}
         multilineTextAlignment="trailing"
       >
@@ -361,19 +376,29 @@ export function EmptyState({ icon, title, message }: { icon: string; title: stri
 
 /** List 内去掉行背景与内边距，承载自绘卡片 / 芯片栏 */
 export const BARE_ROW = {
-  listRowBackground: <Rectangle fill="clear" />,
+  // getter 同上：多个列表页共用时会同时挂载同一节点
+  get listRowBackground() {
+    return <Rectangle fill="clear" />
+  },
   listRowInsets: { top: 6, bottom: 6, leading: 16, trailing: 16 },
   listRowSeparator: "hidden" as const,
 }
 
 /** 页面背景：延伸到导航栏 / 标签栏下方，顶部不会出现与系统栏的色带接缝 */
-export const PAGE_BG = <Rectangle fill="clear" background={PAGE_BACKDROP} ignoresSafeArea />
+// 必须用工厂函数而非共享常量：page 型 TabView 会同时保留多个 Tab 挂载，
+// 同一个 VirtualNode 实例被多处复用时框架会在节点上写父级/状态字段，属于未定义行为。
+export function pageBg() {
+  return <Rectangle fill="clear" background={PAGE_BACKDROP} ignoresSafeArea />
+}
 
 /** 列表页统一外观：inset 分组 + 淡色渐变背景 */
 export const LIST_STYLE = {
   listStyle: "insetGroup" as const,
   scrollContentBackground: "hidden" as const,
-  background: PAGE_BG,
+  // getter：每次 { ...LIST_STYLE } 求值时都新建一个背景节点
+  get background() {
+    return pageBg()
+  },
 }
 
 export function SearchField({

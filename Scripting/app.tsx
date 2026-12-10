@@ -20,7 +20,7 @@ import { acquirePolling, releasePolling, registerTabJump, setVisibleTab, TAB_ORD
 import { TONES } from "./lib/ui"
 import { useMarkdownReleaseNotesSheet } from "./components/ReleaseNotesSheet"
 import { ConnectionPill } from "./components/ConnectionStatus"
-import { PAGE_BG } from "./components/Kit"
+import { pageBg } from "./components/Kit"
 import { DashboardView } from "./views/DashboardView"
 import { RoutingView } from "./views/RoutingView"
 import { ActivityView } from "./views/ActivityView"
@@ -86,7 +86,7 @@ export function SurgePanelApp() {
           tabBarVisibility="visible"
           ignoresSafeArea={{ regions: "container", edges: "bottom" }}
           scrollEdgeEffectHidden="bottom"
-          background={PAGE_BG}
+          background={pageBg()}
           sheet={releaseNotes}
         >
           <HStack spacing={10} padding={{ horizontal: 16, top: 8, bottom: 6 }}>

@@ -14,7 +14,6 @@ const WIDGET_RELOAD_INTERVAL_MS = 5 * 60_000
 /** 刷新失败后的重试间隔（原来是单向闩锁，一次失败就永久不刷） */
 const WIDGET_RELOAD_RETRY_MS = 10 * 60_000
 /** 迷你速率曲线保留的采样点数 */
-const CURVE_POINTS = 24
 
 // ---------- 设置 ----------
 
@@ -96,11 +95,6 @@ export type WidgetSnapshot = {
   since: number
   /** 引擎版本标签，形如 Surge 5.102.0 • Build 3813；空字符串表示未知 */
   build: string
-  /** 最近的下行 / 上行速率序列（字节每秒） */
-  down: number[]
-  up: number[]
-  /** down/up 每点的采样时间戳（毫秒），与数组一一对应；用于区分采样间隔 */
-  curveAt: number[]
   /** 各网卡累计流量，按 totalBytes 降序，最多 4 条 */
   ifaces: WidgetIface[]
 }
@@ -129,20 +123,12 @@ export const EMPTY_WIDGET_SNAPSHOT: WidgetSnapshot = {
   totalOut: 0,
   since: 0,
   build: "",
-  down: [],
-  up: [],
-  curveAt: [],
   ifaces: [],
 }
 
 function num(value: unknown): number {
   const n = Number(value)
   return Number.isFinite(n) ? n : 0
-}
-
-function numbers(raw: unknown): number[] {
-  if (!Array.isArray(raw)) return []
-  return raw.map((x) => num(x)).slice(-CURVE_POINTS)
 }
 
 function ifacesOf(raw: unknown): WidgetIface[] {
@@ -188,9 +174,6 @@ export function loadWidgetSnapshot(): WidgetSnapshot {
     totalOut: num(raw.totalOut),
     since: num(raw.since),
     build: String(raw.build ?? ""),
-    down: numbers(raw.down),
-    up: numbers(raw.up),
-    curveAt: numbers(raw.curveAt),
     ifaces: ifacesOf(raw.ifaces),
   }
 }
@@ -229,19 +212,6 @@ function totalsOf(traffic: TrafficSnapshot | null): { totalIn: number; totalOut:
   }
   const start = num(traffic.startTime)
   return { totalIn, totalOut, since: start > 1e12 ? start : start * 1000 }
-}
-
-function curveOf(history: { t?: number; inSpeed: number; outSpeed: number }[]): {
-  down: number[]
-  up: number[]
-  at: number[]
-} {
-  const tail = Array.isArray(history) ? history.slice(-CURVE_POINTS) : []
-  return {
-    down: tail.map((p) => num(p?.inSpeed)),
-    up: tail.map((p) => num(p?.outSpeed)),
-    at: tail.map((p) => num(p?.t)),
-  }
 }
 
 /** 与 totalsOf 同源：逐网卡拆出累计字节，按总量降序 */
@@ -283,7 +253,6 @@ export function buildWidgetSnapshot(src: WidgetSourceState): WidgetSnapshot {
   }
   const active = src.activeId ? src.instances.find((i) => i.id === src.activeId) : undefined
   const totals = totalsOf(src.traffic)
-  const curve = curveOf(src.speedHistory)
   const error = src.error ? String(src.error) : ""
   return {
     v: 1,
@@ -309,9 +278,6 @@ export function buildWidgetSnapshot(src: WidgetSourceState): WidgetSnapshot {
     totalOut: totals.totalOut,
     since: totals.since,
     build: buildLabelOf(src.build ?? "", src.samples ?? null),
-    down: curve.down,
-    up: curve.up,
-    curveAt: curve.at,
     ifaces: ifaceListOf(src.traffic),
   }
 }
@@ -352,36 +318,27 @@ export function carryGauges(next: WidgetSnapshot, prev: WidgetSnapshot | null): 
     dnsCache: keep(next.dnsCache, prev.dnsCache),
     bans: keep(next.bans, prev.bans),
   }
-  // 曲线必须 down / up / curveAt 三者等长才自洽。任一为空或长度错位（例如上轮
-  // 只有 down 写入成功），都用上一轮的完整曲线整体回填，避免图表按索引取点时错位。
-  const curveOk =
-    out.down.length > 0 &&
-    out.down.length === out.up.length &&
-    out.down.length === out.curveAt.length
-  const prevOk =
-    prev.down.length > 0 &&
-    prev.down.length === prev.up.length &&
-    prev.down.length === prev.curveAt.length
-  if (!curveOk && prevOk) {
-    out.down = prev.down
-    out.up = prev.up
-    out.curveAt = prev.curveAt
-  }
   return out
 }
 
 /** 面板状态变化时调用；默认节流 5s，连接状态变化或 force 时立即写入 */
 export function publishWidgetSnapshot(src: WidgetSourceState, force = false) {
+  const now = Date.now()
+  // 节流判断必须放在 buildWidgetSnapshot 之前：tickTraffic 每秒都会 patch 一次，
+  // 而 buildWidgetSnapshot 里要做 ifaceListOf 排序 / gaugeValue 扫描，
+  // 先构建再判节流等于每秒白算一份快照（写完就丢）。connected 的算法与
+  // buildWidgetSnapshot 里保持一致，只读两个字段，够便宜。
+  const connected = !!src.updatedAt && !src.error
+  // 首次写入不算「状态翻转」，否则每次冷启动都会白刷一次桌面小组件
+  const flipped = lastConnected !== null && connected !== lastConnected
+  if (!force && !flipped && now - lastWriteAt < CACHE_WRITE_INTERVAL_MS) return
+
   let snap: WidgetSnapshot
   try {
     snap = carryGauges(buildWidgetSnapshot(src), previousSnapshot())
   } catch {
     return
   }
-  const now = Date.now()
-  // 首次写入不算「状态翻转」，否则每次冷启动都会白刷一次桌面小组件
-  const flipped = lastConnected !== null && snap.connected !== lastConnected
-  if (!force && !flipped && now - lastWriteAt < CACHE_WRITE_INTERVAL_MS) return
   try {
     Storage.set(WIDGET_CACHE_KEY, snap)
     lastSnapshot = snap

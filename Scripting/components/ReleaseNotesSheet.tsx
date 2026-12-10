@@ -103,7 +103,8 @@ export function ChangelogView() {
 
 export function useMarkdownReleaseNotesSheet({
   markdownFile = DEFAULT_CHANGELOG_FILE,
-  storageKey = `release-notes:${DEFAULT_CHANGELOG_FILE}:last-seen-hash`,
+  // 默认按文件名区分：写死 DEFAULT_CHANGELOG_FILE 会让多个说明文件共用同一个「已读」键
+  storageKey = `release-notes:${markdownFile}:last-seen-hash`,
   title = "更新说明",
   theme,
   detents,
@@ -121,20 +122,29 @@ export function useMarkdownReleaseNotesSheet({
   const [showReleaseNotes, setShowReleaseNotes] = useState(false)
 
   useEffect(() => {
+    let cancelled = false
     async function load() {
-      const filePath = Path.join(Script.directory, markdownFile)
-      if (!(await FileManager.exists(filePath))) return
-      const content = normalizeMarkdownContent(await FileManager.readAsString(filePath))
-      if (!content) return
-      const contentHash = hashString(content)
-      const lastSeenHash = Storage.get<string>(storageKey)
-      if (lastSeenHash === contentHash) return
-      setReleaseNotesContent(content)
-      setReleaseNotesHash(contentHash)
-      setShowReleaseNotes(true)
+      try {
+        const filePath = Path.join(Script.directory, markdownFile)
+        if (!(await FileManager.exists(filePath))) return
+        const content = normalizeMarkdownContent(await FileManager.readAsString(filePath))
+        if (!content || cancelled) return
+        const contentHash = hashString(content)
+        const lastSeenHash = Storage.get<string>(storageKey)
+        if (lastSeenHash === contentHash || cancelled) return
+        setReleaseNotesContent(content)
+        setReleaseNotesHash(contentHash)
+        setShowReleaseNotes(true)
+      } catch {
+        // 读不到 changelog.md 不该影响主界面：不弹更新说明即可
+      }
     }
     void load()
-  }, [])
+    return () => {
+      cancelled = true
+    }
+    // 换文件/换键就要重新判断一次，否则父组件切换后还拿旧内容弹窗
+  }, [markdownFile, storageKey])
 
   function setReleaseNotesPresented(isPresented: boolean) {
     if (!isPresented && markAsSeenOnDismiss && releaseNotesHash) {

@@ -12,7 +12,7 @@ import {
   type Color,
 } from "scripting"
 import { GradientBar } from "../components/GradientBar"
-import { Card, EmptyState, IconBadge, MetricTile, PAGE_BG, SectionHeader } from "../components/Kit"
+import { Card, EmptyState, IconBadge, MetricTile, pageBg, SectionHeader } from "../components/Kit"
 import { ActivityChips } from "../components/SegmentChips"
 import { refreshNow, useStoreSelector } from "../lib/store"
 import {
@@ -152,7 +152,7 @@ export function TrafficView() {
   const upParts = running ? formatSpeedParts(outSpeed) : null
 
   return (
-    <ScrollView axes="vertical" refreshable={async () => { await refreshNow() }} background={PAGE_BG}>
+    <ScrollView axes="vertical" refreshable={async () => { await refreshNow() }} background={pageBg()}>
       <VStack alignment="leading" spacing={UI.pageSpacing} padding={{ horizontal: UI.pagePadding, top: 8, bottom: 28 }}>
         <ActivityChips />
 

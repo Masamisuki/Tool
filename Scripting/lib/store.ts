@@ -65,7 +65,6 @@ export type StoreState = {
   config: SurgeConfig
   prefs: Prefs
   samples: MetricSample[] | null
-  prevSamples: MetricSample[] | null
   updatedAt: number | null
   error: string | null
   errorKind: SurgeApiErrorKind | null
@@ -153,7 +152,6 @@ let state: StoreState = {
   config: instanceToConfig(bootInst),
   prefs: DEFAULT_PREFS,
   samples: null,
-  prevSamples: null,
   updatedAt: null,
   error: null,
   errorKind: null,
@@ -207,6 +205,9 @@ function backoffDelay(streak: number, baseMs: number, maxMs: number): number {
 function invalidateConnection() {
   connectionGeneration++
   trafficInFlight = false
+  // 换了连接（实例/端点/Key）后，上一条连接上报的错误不该继续粘住新连接：
+  // 否则 tick() 成功分支会把 error 的清除一直挡着，切换实例后面板停在旧错误横幅上
+  trafficErrorShown = false
 }
 
 function connectionIsCurrent(generation: number, activeId: string): boolean {
@@ -258,7 +259,6 @@ function applyActive(instances: SurgeInstance[], activeId: string, extra?: Parti
       speedHistory: emptySpeedHistory(),
       peakSpeeds: { inSpeed: 0, outSpeed: 0 },
       samples: null,
-      prevSamples: null,
       traffic: null,
       speeds: { inSpeed: 0, outSpeed: 0 },
       failedRecent: 0,
@@ -286,7 +286,6 @@ function applyActive(instances: SurgeInstance[], activeId: string, extra?: Parti
     speedHistory: emptySpeedHistory(),
     peakSpeeds: maxSpeedFromHistory(history),
     samples: null,
-    prevSamples: null,
     traffic: null,
     speeds: { inSpeed: 0, outSpeed: 0 },
     failedRecent: 0,
@@ -452,14 +451,18 @@ export async function connectActive() {
   if (!instanceIsReady(activeInstance())) return
   authSuspended = false
   if (started) await refreshNow()
-  else await startPolling()
+  // 没有任何 owner 还要求轮询（例如面板已关闭、首页 Tab 已离开）时不要重新拉起：
+  // acquirePolling 才是唯一合法的启动入口
+  else if (pollingOwners.size > 0) await startPolling()
 }
 
 export async function switchInstance(id: string) {
   if (id === state.activeId) return
   stopPolling()
   applyActive(state.instances, id)
-  await connectActive()
+  // 与 connectActive 同理：只有还挂着 owner 时才把轮询拉起来，
+  // 否则在后台切换实例会把已经停掉的轮询重新点着。
+  if (pollingOwners.size > 0) await connectActive()
 }
 
 export async function deleteInstance(id: string) {
@@ -470,7 +473,7 @@ export async function deleteInstance(id: string) {
     Storage.remove(historyKey(id))
     Storage.remove(memLongKey(id))
     applyActive(instances, instances[0]?.id ?? "")
-    await connectActive()
+    if (pollingOwners.size > 0) await connectActive()
   } else {
     Storage.remove(historyKey(id))
     Storage.remove(memLongKey(id))
@@ -629,7 +632,7 @@ function armTraffic(delay: number) {
 async function tick(): Promise<boolean> {
   if (needsSetup() || authSuspended) return false
   const generation = connectionGeneration
-  const { config, prefs, samples: prev, history, speeds, activeId, metricsAvailable, traffic } = state
+  const { config, prefs, history, speeds, activeId, metricsAvailable, traffic } = state
   const now = Date.now()
   let ok = false
   try {
@@ -655,7 +658,6 @@ async function tick(): Promise<boolean> {
     }
     const next: Partial<StoreState> = {
       samples,
-      prevSamples: prev ?? null,
       updatedAt: now,
       running: true,
       history: newHistory,

@@ -2,7 +2,7 @@
 import { HStack, List, Section, Text, useState, VStack } from "scripting"
 import { getEvents, surgeApiErrorMessage, type SurgeEvent } from "../lib/surgeApi"
 import { formatEventTime } from "../lib/metrics"
-import { useStoreSelector } from "../lib/store"
+import { useStoreSelector, getState } from "../lib/store"
 import { useTabAutoRefresh } from "../lib/liveCache"
 import { connectErrorText, type Tone } from "../lib/ui"
 import { BARE_ROW, EmptyState, IconBadge, LIST_STYLE } from "../components/Kit"
@@ -26,11 +26,17 @@ export function EventsView() {
   const [error, setError] = useState<string | null>(null)
 
   async function load() {
+    // 响应落地前校验连接未变：否则切实例后旧响应会盖掉新实例的事件列表
+    const cfg = config
+    const fresh = () => getState().config === cfg
     try {
-      const r = await getEvents(config)
-      setEvents(r.events.slice().reverse())
+      const r = await getEvents(cfg)
+      if (!fresh()) return
+      // 空响应体时 request() 返回 undefined，不能直接解引用
+      setEvents((r?.events ?? []).slice().reverse())
       setError(null)
     } catch (e) {
+      if (!fresh()) return
       setError(surgeApiErrorMessage(e))
     }
   }
@@ -49,14 +55,19 @@ export function EventsView() {
           <ActivityChips />
         </VStack>
       </Section>
-      {error ? (
+      {/* 有旧数据时用顶部横幅提示本次刷新失败；首屏失败则交给下面的空态，避免重复提示 */}
+      {error && events !== null ? (
         <Section>
           <Text font={14} foregroundStyle="systemRed">{connectErrorText(error, "加载失败")}</Text>
         </Section>
       ) : null}
       {events === null ? (
         <Section>
-          <EmptyState icon="hourglass" title="加载中…" />
+          {error ? (
+            <EmptyState icon="exclamationmark.triangle" title="加载失败" message={connectErrorText(error, "无法读取事件")} />
+          ) : (
+            <EmptyState icon="hourglass" title="加载中…" />
+          )}
         </Section>
       ) : events.length === 0 ? (
         <Section>
@@ -64,10 +75,12 @@ export function EventsView() {
         </Section>
       ) : (
         <Section header={<Text>{`${events.length} 条事件`}</Text>}>
-          {events.map((e) => {
+          {events.map((e, i) => {
             const v = eventVisual(e)
             return (
-              <HStack key={e.identifier} spacing={12} alignment="top">
+              // identifier 是事件类型（reload-profile / network-changed），同类型必然重复，
+              // 必须拼上时间与下标，否则列表复用会把图标、时间错位到别的行
+              <HStack key={`${e.identifier}-${e.date}-${i}`} spacing={12} alignment="top">
                 <IconBadge icon={v.icon} tone={v.tone} size={30} />
                 <VStack alignment="leading" spacing={3} frame={{ maxWidth: "infinity", alignment: "leading" }}>
                   <Text font={14} fontWeight="medium" lineLimit={4}>

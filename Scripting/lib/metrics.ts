@@ -10,6 +10,33 @@ function unescapeLabelValue(v: string): string {
   return v.replace(/\\"/g, '"').replace(/\\n/g, "\n").replace(/\\\\/g, "\\")
 }
 
+/**
+ * 从 `{` 之后找到标签列表的真正结尾。不能用 lastIndexOf("}")：
+ * 标签值里的 } 是合法字符（Prometheus 允许），用后者会把值截断、
+ * 甚至把整行剩下的 value 当成标签串的一部分。
+ */
+function closingBrace(line: string, open: number): number {
+  let inQuote = false
+  let escaped = false
+  for (let i = open + 1; i < line.length; i++) {
+    const ch = line[i]
+    if (escaped) {
+      escaped = false
+      continue
+    }
+    if (ch === "\\" && inQuote) {
+      escaped = true
+      continue
+    }
+    if (ch === '"') {
+      inQuote = !inQuote
+      continue
+    }
+    if (ch === "}" && !inQuote) return i
+  }
+  return -1
+}
+
 export function parsePrometheus(text: string): MetricSample[] {
   const samples: MetricSample[] = []
   for (const rawLine of text.split("\n")) {
@@ -23,7 +50,7 @@ export function parsePrometheus(text: string): MetricSample[] {
     const brace = line.indexOf("{")
     if (brace >= 0) {
       name = line.slice(0, brace)
-      const close = line.lastIndexOf("}")
+      const close = closingBrace(line, brace)
       if (close < brace) continue
       const labelStr = line.slice(brace + 1, close)
       rest = line.slice(close + 1).trim()
@@ -48,8 +75,16 @@ export function parsePrometheus(text: string): MetricSample[] {
 }
 
 export function gaugeValue(samples: MetricSample[], name: string): number | null {
-  const s = samples.find((s) => s.name === name)
-  return s ? s.value : null
+  // 优先取无标签的样本；同一个指标可能同时存在带标签的序列
+  // （如按接口/策略维度），而面板关心的都是全局总量。
+  // 旧实现 find 取首条，遇到带标签序列在前时会取错。
+  let labeled: MetricSample | null = null
+  for (const s of samples) {
+    if (s.name !== name) continue
+    if (!Object.keys(s.labels).length) return s.value
+    if (!labeled) labeled = s
+  }
+  return labeled ? labeled.value : null
 }
 
 export function seriesByLabel(

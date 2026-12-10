@@ -34,7 +34,7 @@ import {
   type PolicyOption,
 } from "../lib/surgeApi"
 import { formatDelay, pickBenchmark, resolvePolicyLatency, testResultScore, type LatencyStatus } from "../lib/metrics"
-import { useStoreSelector } from "../lib/store"
+import { getState, useStoreSelector } from "../lib/store"
 import { useTabAutoRefresh } from "../lib/liveCache"
 import { connectErrorText, IS_GLASS, roundedShape, TONES } from "../lib/ui"
 import { BARE_ROW, Card, EmptyState, IconBadge, LIST_STYLE, SearchField, Tag, latencyTone } from "../components/Kit"
@@ -106,46 +106,61 @@ export function PoliciesView() {
   const [query, setQuery] = useState("")
 
   async function load(force = false) {
+    // 响应落地前校验连接未变：否则切实例后旧响应会盖掉新实例的策略组
+    const cfg = config
+    const fresh = () => getState().config === cfg
     setLoading(true)
     setError(null)
     try {
       const [g, bm, tr] = await Promise.all([
-        getPolicyGroups(config),
-        getPolicyBenchmarks(config).catch(() => ({}) as Record<string, PolicyBenchmarkResult>),
-        getGroupTestResults(config).catch(() => ({}) as Record<string, unknown>),
+        getPolicyGroups(cfg),
+        getPolicyBenchmarks(cfg).catch(() => ({}) as Record<string, PolicyBenchmarkResult>),
+        getGroupTestResults(cfg).catch(() => ({}) as Record<string, unknown>),
       ])
+      if (!fresh()) return
       setGroups(g)
       setBenchmarks(bm ?? {})
       setTestResults(tr ?? {})
       const apiNames = Object.keys(g)
       try {
-        // 组顺序与 icon-url 都解析自整份配置，共用内存缓存；下拉刷新时强制重取
+        // 组顺序与 icon-url 都解析自整份配置，共用内存缓存 + in-flight 去重；
+        // 下拉刷新时强制重取
         const [order, icons] = await Promise.all([
-          getProxyGroupOrder(config, force),
-          getPolicyGroupIcons(config, force),
+          getProxyGroupOrder(cfg, force),
+          getPolicyGroupIcons(cfg, force),
         ])
+        if (!fresh()) return
         setGroupOrder(orderPolicyGroupNames(apiNames, order))
         setGroupIcons(icons)
       } catch {
-        setGroupOrder(apiNames)
-        setGroupIcons({})
+        if (fresh()) {
+          setGroupOrder(apiNames)
+          setGroupIcons({})
+        }
       }
-      // 逐组查询当前选中项（url-test 等组可能不支持，忽略失败）
-      const results = await Promise.all(
-        apiNames.map(async (n) => {
-          try {
-            const r = await getPolicyGroupSelection(config, n)
-            return [n, r.policy] as const
-          } catch {
-            return null
-          }
-        })
-      )
+      // 逐组查询当前选中项（url-test 等组可能不支持，忽略失败）。
+      // 分批并发：一次打几十个请求会把 Surge 的 HTTP API 压死，也拉长整体耗时。
       const sel: Record<string, string> = {}
-      for (const r of results) if (r) sel[r[0]] = r[1]
-      setSelections(sel)
+      const BATCH = 6
+      for (let i = 0; i < apiNames.length; i += BATCH) {
+        const slice = apiNames.slice(i, i + BATCH)
+        const results = await Promise.all(
+          slice.map(async (n) => {
+            try {
+              const r = await getPolicyGroupSelection(cfg, n)
+              return [n, r.policy] as const
+            } catch {
+              return null
+            }
+          })
+        )
+        if (!fresh()) return
+        for (const r of results) if (r) sel[r[0]] = r[1]
+        // 分批量落地，长列表也不会等到最后一组才显示
+        setSelections({ ...sel })
+      }
     } catch (e) {
-      setError(surgeApiErrorMessage(e))
+      if (fresh()) setError(surgeApiErrorMessage(e))
     } finally {
       setLoading(false)
     }

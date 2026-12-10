@@ -16,10 +16,11 @@ import {
   Text,
   useEffect,
   useMemo,
+  useRef,
   useState,
   VStack,
 } from "scripting"
-import { Card, HeroCard, IconBadge, MetricTile, PAGE_BG, SectionHeader, ValueText } from "../components/Kit"
+import { Card, HeroCard, IconBadge, MetricTile, pageBg, SectionHeader, ValueText } from "../components/Kit"
 import { ConnectionPill } from "../components/ConnectionStatus"
 import { activeInstance, getState, needsSetup, openActivity, refreshNow, savePrefs, switchInstance, useStoreSelector } from "../lib/store"
 import {
@@ -91,12 +92,14 @@ export function DashboardView() {
     prefs: s.prefs,
     instances: s.instances,
     activeId: s.activeId,
-    updatedAt: s.updatedAt,
     error: s.error,
     errorKind: s.errorKind,
     failedRecent: s.failedRecent,
     rejectedRecent: s.rejectedRecent,
   }))
+  // updatedAt 由 tickTraffic 每秒写入，放进上面的低频切片会让整页每秒重渲染。
+  // 页面只用它显示到分钟，所以这里只订阅「第几分钟」，秒级变化不会触发。
+  const updatedMinute = useStoreSelector((s) => (s.updatedAt ? Math.floor(s.updatedAt / 60_000) : 0))
   const inst = activeInstance()
   const [showDiag, setShowDiag] = useState(false)
   const [showInst, setShowInst] = useState(false)
@@ -117,26 +120,41 @@ export function DashboardView() {
   const setup = needsSetup()
   const version = info?.version ?? inst.version
 
+  // 单飞守卫：30s 定时器与下拉刷新会撞在一起，同一批「重」请求不该叠着发
+  const slowInFlight = useRef(false)
+
   // 慢数据：事件、功能开关、DNS（只为 Fake-IP 计数）、$network 本机地址。
   // 这些请求不轻（getDns 是整份缓存），不跟随 5 秒采样，只在仪表盘可见时每 30 秒拉一轮。
   // 响应落地前校验 config 未变，避免切实例后旧响应覆盖新实例数据。
   function loadSlowData(cfg: SurgeConfig) {
+    if (slowInFlight.current) return
+    slowInFlight.current = true
     const fresh = () => getState().config === cfg
+    const done = () => {
+      slowInFlight.current = false
+    }
     getEvents(cfg)
       .then((r) => {
-        if (fresh()) setEvents(r.events.slice().reverse())
+        // 空响应体时 request() 返回 undefined，不能直接解引用
+        if (fresh()) setEvents((r?.events ?? []).slice().reverse())
       })
       .catch(() => {
         if (fresh()) setEvents(null)
       })
-    Promise.all(
+    // 用 allSettled：任何一个开关请求失败不该把整块快捷开关变成空白
+    Promise.allSettled(
       (Object.keys(FEATURE_LABELS) as FeatureKey[]).map(async (k) => {
         const r = await getFeature(cfg, k)
         return [k, r.enabled] as const
       })
     )
-      .then((pairs) => {
-        if (fresh()) setFeatures(Object.fromEntries(pairs) as Record<FeatureKey, boolean>)
+      .then((settled) => {
+        if (!fresh()) return
+        const pairs = settled
+          .filter((s): s is PromiseFulfilledResult<readonly [FeatureKey, boolean]> => s.status === "fulfilled")
+          .map((s) => s.value)
+        // 一个都没拿到才算失败，部分成功就把已知状态先显示出来
+        setFeatures(pairs.length > 0 ? (Object.fromEntries(pairs) as Record<FeatureKey, boolean>) : null)
       })
       .catch(() => {
         if (fresh()) setFeatures(null)
@@ -145,14 +163,15 @@ export function DashboardView() {
       .then((r) => {
         if (!fresh()) return
         const addrs = [
-          ...collectRecordAddresses(r.local),
-          ...collectRecordAddresses(r.dnsCache),
+          ...collectRecordAddresses(r?.local),
+          ...collectRecordAddresses(r?.dnsCache),
         ]
         setFakeIpCount(countFakeIps(addrs))
       })
       .catch(() => {
         if (fresh()) setFakeIpCount(null)
       })
+      .finally(done)
     evaluateScript(cfg, "$done($network)", "generic", 3)
       .then((raw) => {
         if (fresh()) setLocalAddrs(parsePrimaryAddresses(raw))
@@ -173,10 +192,17 @@ export function DashboardView() {
       return
     }
     if (!dashboardVisible) return
+    let cancelled = false
     const cfg = state.config
     loadSlowData(cfg)
-    const id = setInterval(() => loadSlowData(cfg), SLOW_REFRESH_MS)
-    return () => clearInterval(id)
+    const id = setInterval(() => {
+      if (cancelled) return
+      loadSlowData(cfg)
+    }, SLOW_REFRESH_MS)
+    return () => {
+      cancelled = true
+      clearInterval(id)
+    }
   }, [state.config, setup, dashboardVisible])
 
   async function toggleFeature(k: FeatureKey, v: boolean) {
@@ -235,7 +261,7 @@ export function DashboardView() {
     <ScrollView
       axes="vertical"
       refreshable={reload}
-      background={PAGE_BG}
+      background={pageBg()}
       sheet={{
         isPresented: showDiag || showInst,
         onChanged: (v: boolean) => {
@@ -288,7 +314,7 @@ export function DashboardView() {
                   ? "点按名称添加 Surge HTTP API 实例"
                   : [
                       version ? `Surge ${version}` : null,
-                      state.updatedAt ? `更新于 ${formatClock(state.updatedAt)}` : "正在连接…",
+                      updatedMinute ? `更新于 ${formatClock(updatedMinute * 60_000)}` : "正在连接…",
                       endpointText,
                       localAddrText || null,
                     ].filter(Boolean).join(" · ")}

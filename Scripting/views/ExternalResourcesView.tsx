@@ -9,6 +9,7 @@ import {
   Section,
   Text,
   useEffect,
+  useRef,
   useState,
   VStack,
 } from "scripting"
@@ -115,6 +116,8 @@ export function ExternalResourcesView() {
   const [query, setQuery] = useState("")
   const [filter, setFilter] = useState("all")
   const [busyKeys, setBusyKeys] = useState<string[]>([])
+  // 真正的去重依据（busyKeys 是渲染期值，同帧连点读不到更新）
+  const busyRef = useRef<Set<string>>(new Set())
   const [outcomes, setOutcomes] = useState<Record<string, UpdateOutcome>>({})
   const [allOutcome, setAllOutcome] = useState<UpdateOutcome | null>(null)
 
@@ -145,7 +148,10 @@ export function ExternalResourcesView() {
   }, [config])
 
   async function updateOne(key: string) {
-    if (busyKeys.includes(key) || busyKeys.includes("all")) return
+    // busyKeys 是渲染期闭包：同一帧内连点两次会读到同一份旧值，从而重复发起
+    // updateExternalResource（单条 180s 超时，代价高）。用 ref 做真正的即时去重。
+    if (busyRef.current.has("all") || busyRef.current.has(key)) return
+    busyRef.current.add(key)
     setBusyKeys((b) => [...b, key])
     try {
       const r = await updateExternalResource(config, key)
@@ -153,13 +159,15 @@ export function ExternalResourcesView() {
     } catch (e) {
       setOutcomes((o) => ({ ...o, [key]: { ok: false, text: surgeApiErrorMessage(e) } }))
     } finally {
+      busyRef.current.delete(key)
       setBusyKeys((b) => b.filter((k) => k !== key))
       await load()
     }
   }
 
   async function updateAll() {
-    if (busyKeys.length > 0) return
+    if (busyRef.current.size > 0) return
+    busyRef.current.add("all")
     setBusyKeys(["all"])
     setAllOutcome(null)
     try {
@@ -171,6 +179,7 @@ export function ExternalResourcesView() {
     } catch (e) {
       setAllOutcome({ ok: false, text: `更新失败：${surgeApiErrorMessage(e)}` })
     } finally {
+      busyRef.current.delete("all")
       setBusyKeys([])
       await load()
     }

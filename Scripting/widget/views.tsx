@@ -11,6 +11,8 @@ export type WidgetViewProps = {
   live: boolean
   errorText: string
   settings: WidgetSettings
+  /** 点按跳回的页面地址；由 widget.tsx 用 Script.name 生成，禁止在这里硬编码脚本名 */
+  openURL: string
 }
 
 type IfaceTraffic = WidgetSnapshot["ifaces"][number]
@@ -22,14 +24,13 @@ function labelOf(snapshot: WidgetSnapshot): string {
 }
 
 function metricBlocks(snapshot: WidgetSnapshot, settings: WidgetSettings) {
-  const blocks: { icon: string; label: string; value: string; on: boolean }[] = []
-  if (settings.showMemory) blocks.push({ icon: "cpu", label: "内存占用", value: formatMemory(gauge(snapshot.memory)), on: true })
+  const blocks: { icon: string; label: string; value: string }[] = []
+  if (settings.showMemory) blocks.push({ icon: "cpu", label: "内存占用", value: formatMemory(gauge(snapshot.memory)) })
   if (settings.showRequests) {
     blocks.push({
       icon: "link",
       label: "活跃请求",
       value: snapshot.activeRequests < 0 ? "—" : String(Math.round(snapshot.activeRequests)),
-      on: true,
     })
   }
   if (settings.showDns) {
@@ -37,10 +38,9 @@ function metricBlocks(snapshot: WidgetSnapshot, settings: WidgetSettings) {
       icon: "globe",
       label: "DNS 缓存",
       value: snapshot.dnsCache < 0 ? "—" : String(Math.round(snapshot.dnsCache)),
-      on: true,
     })
   }
-  if (settings.showUptime) blocks.push({ icon: "clock", label: "运行时长", value: formatUptime(gauge(snapshot.uptime)), on: true })
+  if (settings.showUptime) blocks.push({ icon: "clock", label: "运行时长", value: formatUptime(gauge(snapshot.uptime)) })
   return blocks
 }
 
@@ -98,7 +98,8 @@ function TrafficComposition({ item }: { item: IfaceTraffic }) {
       {Array.from({ length: segments }, (_, index) => (
         <HStack
           key={String(index)}
-          frame={{ width: 13.7, height: 5 }}
+          // 用弹性宽度按 20 等分，替代固定 13.7pt：中/大尺寸可用宽度不同，写死会溢出
+          frame={{ maxWidth: "infinity", height: 5 }}
           background={item.totalBytes <= 0 ? C.track : index < downCount ? C.down : C.up}
           clipShape="capsule"
         />
@@ -157,7 +158,7 @@ export function MediumView(props: WidgetViewProps) {
   const { snapshot, live, errorText, settings } = props
   if (!snapshot) {
     return (
-      <ZStack frame={{ maxWidth: "infinity", maxHeight: "infinity" }} widgetBackground={C.bg}>
+      <ZStack frame={{ maxWidth: "infinity", maxHeight: "infinity" }} widgetBackground={C.bg} widgetURL={props.openURL}>
         <EmptyState title="暂无数据" detail={emptyDetail(props)} />
       </ZStack>
     )
@@ -173,7 +174,7 @@ export function MediumView(props: WidgetViewProps) {
       frame={{ maxWidth: "infinity", maxHeight: "infinity", alignment: "topLeading" }}
       padding={{ horizontal: 14, top: 14, bottom: 8 }}
       widgetBackground={C.bg}
-      widgetURL="scripting:///run/Surge%20Panel"
+      widgetURL={props.openURL}
     >
       <Header fetchedAt={snapshot.dataAt} cached={!live} inset={8} titleFont={12} />
 
@@ -214,7 +215,7 @@ export function LargeView(props: WidgetViewProps) {
   const { snapshot, live, errorText, settings } = props
   if (!snapshot) {
     return (
-      <ZStack frame={{ maxWidth: "infinity", maxHeight: "infinity" }} widgetBackground={C.bg}>
+      <ZStack frame={{ maxWidth: "infinity", maxHeight: "infinity" }} widgetBackground={C.bg} widgetURL={props.openURL}>
         <EmptyState title="暂无数据" detail={emptyDetail(props)} />
       </ZStack>
     )
@@ -230,7 +231,7 @@ export function LargeView(props: WidgetViewProps) {
       frame={{ maxWidth: "infinity", maxHeight: "infinity", alignment: "topLeading" }}
       padding={{ horizontal: 18, top: 18, bottom: 8 }}
       widgetBackground={C.bg}
-      widgetURL="scripting:///run/Surge%20Panel"
+      widgetURL={props.openURL}
     >
       <Header fetchedAt={snapshot.dataAt} cached={!live} inset={8} titleFont={12} />
 
@@ -289,7 +290,7 @@ export function SmallView(props: WidgetViewProps) {
   const { snapshot, live, errorText, settings } = props
   if (!snapshot) {
     return (
-      <ZStack frame={{ maxWidth: "infinity", maxHeight: "infinity" }} widgetBackground={C.bg}>
+      <ZStack frame={{ maxWidth: "infinity", maxHeight: "infinity" }} widgetBackground={C.bg} widgetURL={props.openURL}>
         <EmptyState title="暂无数据" detail={emptyDetail(props)} />
       </ZStack>
     )
@@ -304,7 +305,7 @@ export function SmallView(props: WidgetViewProps) {
       frame={{ maxWidth: "infinity", maxHeight: "infinity", alignment: "topLeading" }}
       padding={{ horizontal: 13, top: 13, bottom: 9 }}
       widgetBackground={C.bg}
-      widgetURL="scripting:///run/Surge%20Panel"
+      widgetURL={props.openURL}
     >
       <Header fetchedAt={snapshot.dataAt} cached={!live} inset={4} titleFont={11} />
 

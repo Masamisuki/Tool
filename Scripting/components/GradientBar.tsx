@@ -28,7 +28,11 @@ export function GradientBar({
   track?: Color
   height?: number
 }) {
-  const pct = Math.max(0, Math.min(1, ratio))
+  // NaN 会通过 Math.min/max 传染下去，pct > 0 为假 → 默默画一条空轨道。归零更安全。
+  const safeRatio = Number.isFinite(ratio) ? ratio : 0
+  const pct = Math.max(0, Math.min(1, safeRatio))
+  // gradient 至少需要两个颜色；颜色缺失时退化为单色，别把不完整参数丢给框架
+  const stops: Color[] = colors.length >= 2 ? colors : [colors[0] ?? "systemTeal", colors[0] ?? "systemTeal"]
   const r = height / 2
   return (
     <VStack alignment="leading" spacing={6}>
@@ -46,7 +50,7 @@ export function GradientBar({
           ) : null}
         </HStack>
       ) : null}
-      <GeometryReader>
+      <GeometryReader frame={{ height }}>
         {(proxy: { size: { width: number } }) => (
           <ZStack alignment="leading" frame={{ width: proxy.size.width, height }}>
             <RoundedRectangle cornerRadius={r} style="continuous" fill={track} />
@@ -54,7 +58,7 @@ export function GradientBar({
               <RoundedRectangle
                 cornerRadius={r}
                 style="continuous"
-                fill={gradient("linear", { colors, startPoint: "leading", endPoint: "trailing" })}
+                fill={gradient("linear", { colors: stops, startPoint: "leading", endPoint: "trailing" })}
                 frame={{ width: Math.max(height, proxy.size.width * pct), height }}
               />
             ) : null}

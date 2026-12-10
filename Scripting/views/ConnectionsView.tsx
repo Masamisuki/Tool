@@ -24,7 +24,7 @@ import {
   formatSpeed,
   isRejectPolicy,
 } from "../lib/metrics"
-import { setConnectionsMode, useStoreSelector, type ConnectionsMode } from "../lib/store"
+import { getState, setConnectionsMode, useStoreSelector, type ConnectionsMode } from "../lib/store"
 import { useTabAutoRefresh } from "../lib/liveCache"
 import { connectErrorText, DOWN_TONE, TONES, UP_TONE } from "../lib/ui"
 import { BARE_ROW, EmptyState, InfoRow, LIST_STYLE, SearchField, Tag } from "../components/Kit"
@@ -80,11 +80,17 @@ function RequestListView({ active }: { active: boolean }) {
   const [status, setStatus] = useState<StatusFilter>("all")
 
   async function load() {
+    // 响应落地前校验连接未变：否则切实例后旧响应会盖掉新实例的连接列表
+    const cfg = config
+    const fresh = () => getState().config === cfg
     try {
-      const r = active ? await getActiveRequests(config) : await getRecentRequests(config)
-      setRequests(r.requests.slice().reverse())
+      const r = active ? await getActiveRequests(cfg) : await getRecentRequests(cfg)
+      if (!fresh()) return
+      // 空响应体时 request() 返回 undefined，不能直接解引用
+      setRequests((r?.requests ?? []).slice().reverse())
       setError(null)
     } catch (e) {
+      if (!fresh()) return
       setError(surgeApiErrorMessage(e))
     }
   }
@@ -138,14 +144,19 @@ function RequestListView({ active }: { active: boolean }) {
           </Picker>
         )}
       </Section>
-      {error ? (
+      {/* 有旧数据时用顶部横幅提示本次刷新失败；首屏失败交给下面的空态，避免重复提示 */}
+      {error && shown !== null ? (
         <Section>
           <Text font={14} foregroundStyle="systemRed">{connectErrorText(error, "加载失败")}</Text>
         </Section>
       ) : null}
       {shown === null ? (
         <Section>
-          <EmptyState icon="hourglass" title="加载中…" />
+          {error ? (
+            <EmptyState icon="exclamationmark.triangle" title="加载失败" message={connectErrorText(error, "无法读取连接列表")} />
+          ) : (
+            <EmptyState icon="hourglass" title="加载中…" />
+          )}
         </Section>
       ) : shown.length === 0 ? (
         <Section>
@@ -234,26 +245,39 @@ function RequestDetailView({
 
   useEffect(() => {
     if (!active) return
-    const id = setInterval(() => {
+    // in-flight 守卫：接口慢（默认 30s 超时）时 2s 一次的 setInterval 会把请求层层叠起来，
+    // 既浪费流量又会让每秒钟都有旧响应回写覆盖新数据
+    let inFlight = false
+    let cancelled = false
+    const tick = () => {
+      if (inFlight || cancelled) return
+      inFlight = true
       getActiveRequests(config)
         .then((res) => {
-          const found = res.requests.find((x) => x.id === r.id)
-          if (found) {
-            setLive(found)
-          } else {
-            setEnded(true)
-            clearInterval(id)
-          }
+          if (cancelled) return
+          const found = (res?.requests ?? []).find((x) => x.id === r.id)
+          if (found) setLive(found)
+          else setEnded(true)
         })
         .catch(() => {})
-    }, DETAIL_REFRESH_MS)
-    return () => clearInterval(id)
+        .finally(() => {
+          inFlight = false
+        })
+    }
+    tick()
+    const id = setInterval(tick, DETAIL_REFRESH_MS)
+    return () => {
+      cancelled = true
+      clearInterval(id)
+    }
   }, [config, r.id, active])
 
   const cur = active ? live : r
   const ongoing = Boolean(active) && !cur.completed && !ended
   const remoteIp = extractIpAddress(cur.remoteAddress) ?? extractIpAddress(cur.remoteHost)
-  const geo = formatGeoSummary(useGeoIp(remoteIp).result)
+  // Hook 不要写在函数实参里：行为上能跑，但违反 Hook 书写约定，阅读与重构都容易出错
+  const geoResult = useGeoIp(remoteIp).result
+  const geo = formatGeoSummary(geoResult)
 
   async function doKill() {
     try {
