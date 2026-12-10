@@ -16,7 +16,7 @@
 # ==============================================================================
 set -uo pipefail
 
-VERSION="3.62"
+VERSION="3.64"
 
 # 安装后的命令名
 CMD_NAME="qc"
@@ -26,8 +26,6 @@ INSTALL_PATH="/usr/local/bin/${CMD_NAME}"
 # BBR / TCP 调优（Eric86777/vps-tcp-tune）
 NET_TUNE_URL="https://raw.githubusercontent.com/Eric86777/vps-tcp-tune/refs/heads/main/net-tcp-tune.sh"
 
-# aria2 磁力下载用的公共 tracker（比纯 DHT 找节点快得多）
-ARIA2_TRACKERS="udp://tracker.opentrackr.org:1337/announce,udp://open.stealth.si:80/announce,udp://tracker.torrent.eu.org:451/announce,udp://exodus.desync.com:6969/announce,udp://tracker.moeking.me:6969/announce,udp://explodie.org:6969/announce"
 
 # WARP (warp-go) —— fscarmen/warp，纯用户态实现，专治「纯 IPv6 机器没有 IPv4」
 WARPGO_URL="https://gitlab.com/fscarmen/warp/-/raw/main/warp-go.sh"
@@ -35,9 +33,6 @@ WARPGO_URL="https://gitlab.com/fscarmen/warp/-/raw/main/warp-go.sh"
 # Docker 官方安装脚本
 DOCKER_GET_URL="https://get.docker.com"
 
-# emby-rp 期望版本（Emby-rp 发新版时同步更新；既是提示文案，也是 act_embyproxy 的最低版本校验门槛）
-# 门槛提高还能挡住 raw CDN 缓存的旧版，自动切到 jsDelivr 拿修复版
-EMBY_RP_VERSION="1.3.8"
 
 # 自身在线地址（自安装/自更新时按顺序尝试，第一个成功即止）
 # 只保留官方源和 jsDelivr：第三方加速镜像不受我们控制，内容被换也看不出来，
@@ -1617,109 +1612,6 @@ act_keysh() {
   done
 }
 
-act_embyproxy() {
-  step "emby-rp —— Emby HTTPS 反代管理器（Caddy / Nginx）"
-  info "自研脚本：独立反代 / 前后端分离 / 推流域名改写，多站点并存"
-  echo
-  dim "  仓库      https://github.com/Masamisuki/Tool/tree/main/VPS"
-  dim "  形态      独立反代（整站） / 前后端分离（根路径给前端，前缀回源）"
-  dim "  引擎      caddy（自动签证书） / nginx（certbot + 响应体与 Location 改写）"
-  dim "  命令      emby（短） / emby-rp，装好后直接敲 emby 进菜单"
-  echo
-
-  local tmp ver="" installed=""
-  # 临时文件用 mktemp 且带 PID：固定路径 /root/emby-rp.sh 在两实例并发时会互相覆盖
-  tmp="$(mktemp "${TMPDIR:-/tmp}/emby-rp.$$.XXXXXX.sh")" || { err "无法创建临时文件"; return 1; }
-  _register_tmp "$tmp"   # Ctrl+C 也由 EXIT/INT trap 清掉；函数正常返回时下面显式清
-
-  # ---------- 已有安装就先把现状列出来 ----------
-  if command -v emby >/dev/null 2>&1; then
-    installed="$(command -v emby)"
-  elif command -v emby-rp >/dev/null 2>&1; then
-    installed="$(command -v emby-rp)"
-  elif [ -x /usr/local/bin/emby-rp ]; then
-    installed="/usr/local/bin/emby-rp"
-  fi
-
-  if [ -n "$installed" ]; then
-    ok "已安装：$installed（$("$installed" --version 2>/dev/null)）"
-    echo
-    "$installed" list 2>/dev/null || true
-    echo
-    dim "  下面会拉 v${EMBY_RP_VERSION} 覆盖安装（站点与证书都保留）"
-  else
-    info "未安装，先拉取脚本本体（不会动系统配置）"
-  fi
-  echo
-
-  # ---------- 下载 ----------
-  # 脚本已搬到 Tool 仓库的 VPS/ 下，Tool 仓库没有 emby 的 tag，
-  # 所以不用 jsDelivr@tag；raw 直链排第一保证拿到最新版，
-  # jsDelivr@main 做备用（@main 有 12 小时缓存，版本号校验会挡住旧版）
-  local want="$EMBY_RP_VERSION" ts
-  ts="$(date +%s)"
-  local urls=(
-    "https://raw.githubusercontent.com/Masamisuki/Tool/main/VPS/emby-rp.sh?$ts"
-    "https://cdn.jsdelivr.net/gh/Masamisuki/Tool@main/VPS/emby-rp.sh"
-  )
-  local u got=0
-  for u in "${urls[@]}"; do
-    dim "  下载 ${u%%\?*}"
-    if ! fetch "$u" "$tmp" 2>/dev/null; then
-      dim "    不通，换下一个源"
-      continue
-    fi
-    if ! grep -q '^CMD_NAME="emby-rp"' "$tmp" 2>/dev/null; then
-      dim "    内容不对，换下一个源"
-      continue
-    fi
-    ver=$(sed -n 's/^VERSION="\(.*\)"$/\1/p' "$tmp" | head -n1)
-    # 版本号比预期低（镜像缓存）就继续试下一个源
-    if [ -n "$ver" ] && [ -n "$want" ] && \
-       [ "$(printf '%s\n%s\n' "$ver" "$want" | sort -V | head -n1)" != "$want" ]; then
-      warn "    该源给的是 v$ver，低于 v$want，换下一个源"
-      continue
-    fi
-    got=1
-    break
-  done
-  if [ "$got" != 1 ]; then
-    err "下载失败或无可用版本（镜像可能还在缓存旧版），请稍后重试"
-    dim "  手动下载：https://raw.githubusercontent.com/Masamisuki/Tool/main/VPS/emby-rp.sh"
-    rm -f "$tmp"
-    return 1
-  fi
-  ver=$(sed -n 's/^VERSION="\(.*\)"$/\1/p' "$tmp" | head -n1)
-  # 不再 chmod 644：这是 root 下载的脚本，没必要让所有用户可读
-  ok "脚本就绪${ver:+（v$ver）}"
-  echo
-
-  # ---------- 进菜单 ----------
-  info "打开 emby-rp 菜单：新建站点 / 列表 / 自检 / 日志 / 删除 / 卸载"
-  dim "  非交互环境可直接用：emby add -d 域名 -y"
-  echo
-  if [ "$HAVE_TTY" = 1 ]; then
-    bash "$tmp" menu < /dev/tty || warn "emby-rp 非正常退出"
-  else
-    bash "$tmp" menu || warn "emby-rp 非正常退出"
-  fi
-  rm -f "$tmp"
-
-  echo
-  info "常用命令："
-  dim "  emby                 打开菜单"
-  dim "  emby list            列出站点"
-  dim "  emby check <站点名>  连通性 / 证书自检"
-  dim "  emby logs <站点名> -f 跟踪访问日志"
-  dim "  emby uninstall       卸载（逐步确认）"
-  dim "  emby uninstall --all 一键彻底卸载（证书/包/数据目录全清，无残留）"
-  dim "  也可进菜单选 8 = 彻底卸载（等同 --all）"
-  echo
-  dim "  前后端分离 + 推流域写法的例子："
-  dim "  emby add -d api.你的域名 -e nginx -u https://服务商API域 \\"
-  dim "      --rewrite '服务商推流域=>你的推流域名' -y"
-  dim "  emby add -d 你的推流域名 -e nginx -u https://服务商推流域 -y"
-}
 
 act_warpgo() {
   step "WARP (warp-go) —— 给纯 IPv6 机器加 IPv4 出口"
@@ -2686,352 +2578,6 @@ act_speedtest() {
   done
 }
 
-# 确保 aria2 已安装，未装则安装；成功返回 0
-_aria2_ensure_installed() {
-  if command -v aria2c >/dev/null 2>&1; then
-    ok "aria2 已安装：$(aria2c --version 2>&1 | head -1)"
-    return 0
-  fi
-  info "aria2 未安装，正在安装 ..."
-  if command -v apt-get >/dev/null 2>&1; then
-    apt-get update >/dev/null 2>&1 && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq aria2 >/dev/null 2>&1
-  elif command -v dnf >/dev/null 2>&1; then
-    dnf install -y -q aria2 >/dev/null 2>&1
-  elif command -v yum >/dev/null 2>&1; then
-    yum install -y -q aria2 >/dev/null 2>&1
-  elif command -v apk >/dev/null 2>&1; then
-    apk add --no-cache aria2 >/dev/null 2>&1
-  else
-    err "找不到支持的包管理器，请手动安装 aria2"
-    return 1
-  fi
-  if ! command -v aria2c >/dev/null 2>&1; then
-    err "自动安装失败，请手动装：apt install -y aria2"
-    return 1
-  fi
-  ok "已安装：$(aria2c --version 2>&1 | head -1)"
-}
-
-# 彻底卸载 aria2：停进程 → 删下载目录/日志 → 卸包 → 残留自检
-_aria2_uninstall() {
-  step "卸载 aria2（彻底清理）"
-  hr
-  info "将执行以下清理："
-  info "  1) 停止 aria2c 下载进程"
-  info "  2) 停止本工具开启的网页下载服务"
-  info "  3) 删除下载目录 /opt/downloads（含全部文件）"
-  info "  4) 删除日志 /tmp/aria2*.log、/tmp/http-<端口>.log"
-  info "  5) 卸载 aria2 软件包"
-  echo
-  if command -v aria2c >/dev/null 2>&1; then
-    info "aria2 版本：$(aria2c --version 2>&1 | head -1)"
-  else
-    dim "  aria2c 命令不存在（可能已经卸载）"
-  fi
-  if [ -d /opt/downloads ]; then
-    local cnt sz
-    cnt=$(find /opt/downloads -mindepth 1 -maxdepth 1 2>/dev/null | wc -l)
-    sz=$(du -sh /opt/downloads 2>/dev/null | awk '{print $1}')
-    info "下载目录：/opt/downloads（${cnt} 项，${sz:-?}）"
-  fi
-  local srvport
-  srvport=$(pgrep -a -f "python3 -m http\.server.*--directory /opt/downloads" 2>/dev/null | grep -o 'http.server [0-9]*' | awk '{print $2}' | head -1)
-  [ -n "$srvport" ] && info "网页下载服务：运行中（端口 $srvport）"
-  echo
-  warn "下载文件与日志删除后不可恢复；aria2 包会被卸载（不区分原先是谁装的）"
-  if ! confirm_explicit "确认彻底卸载 aria2？"; then info "已取消"; return 0; fi
-
-  # 1) 停进程
-  local stopped=0
-  if pgrep -x aria2c >/dev/null 2>&1; then
-    pkill -x aria2c 2>/dev/null || true
-    stopped=1
-  fi
-  if pgrep -f "python3 -m http\.server.*--directory /opt/downloads" >/dev/null 2>&1; then
-    # 逐个核对命令行，只杀本工具启动的实例，不碰别的 http.server
-    local p cmd
-    for p in $(pgrep -f "python3 -m http\.server.*--directory /opt/downloads" 2>/dev/null); do
-      cmd=$(tr '\0' ' ' < "/proc/$p/cmdline" 2>/dev/null)
-      case "$cmd" in
-        *"--directory /opt/downloads"*) kill "$p" 2>/dev/null || true ;;
-      esac
-    done
-    stopped=1
-  fi
-  [ "$stopped" = 1 ] && { sleep 1; ok "相关进程已停止"; }
-
-  # 2) 删目录和日志（find -delete 连隐藏文件一起清）
-  rm -rf /opt/downloads
-  rm -f /tmp/aria2*.log /tmp/http-[0-9]*.log
-  ok "下载目录与日志已删除"
-
-  # 3) 卸包
-  local rc=0
-  if   command -v apt-get >/dev/null 2>&1; then
-    DEBIAN_FRONTEND=noninteractive apt-get purge -y -qq aria2 >/dev/null 2>&1 || rc=$?
-    # purge 后 dpkg 若残留 rc 状态，再清一次
-    if command -v dpkg-query >/dev/null 2>&1 && dpkg-query -W -f='${db:Status-Abbrev}' aria2 2>/dev/null | grep -q '^rc'; then
-      dpkg --purge aria2 >/dev/null 2>&1 || true
-    fi
-    # aria2 会自动带进依赖 libaria2-0（运行库）。只 purge 主包会留下孤儿依赖，
-    # 不能全局 autoremove（会误删机器上其它无关孤儿包），这里精准清掉它。
-    # 先确认它是自动安装的、且没有别的包依赖它，再删，避免误伤。
-    if dpkg-query -W -f='${Status}' libaria2-0 2>/dev/null | grep -q 'install ok installed'; then
-      local auto=1 rdep
-      apt-mark showauto 2>/dev/null | grep -qx 'libaria2-0' || auto=0
-      # 只排除自身；其余反向依赖（含 libaria2-0-dev 等）逐个查是否已安装。
-      # 不能按前缀排除 dev 包——它依赖 libaria2-0，装着就必须保留。
-      rdep="$(apt-cache rdepends libaria2-0 2>/dev/null | sed '1,/Reverse Depends:/d' | sed 's/^[[:space:]|]*//' | grep -vE '^libaria2-0$' | tr '\n' ' ')"
-      local inuse=0 p
-      for p in $rdep; do
-        dpkg-query -W -f='${Status}' "$p" 2>/dev/null | grep -q 'install ok installed' && { inuse=1; break; }
-      done
-      if [ "$auto" = 1 ] && [ "$inuse" = 0 ]; then
-        DEBIAN_FRONTEND=noninteractive apt-get purge -y -qq libaria2-0 >/dev/null 2>&1 || true
-        ok "已清理 aria2 的孤儿依赖 libaria2-0"
-      else
-        dim "  libaria2-0 被其它包依赖或非自动安装，保留不动"
-      fi
-    fi
-    # 清掉本次安装产生的 apt 缓存 deb（只删 aria2/libaria2 相关，不碰其它缓存）
-    rm -f /var/cache/apt/archives/aria2_*.deb /var/cache/apt/archives/libaria2-0_*.deb \
-          /var/cache/apt/archives/libaria2-0-dev_*.deb 2>/dev/null || true
-  elif command -v dnf >/dev/null 2>&1; then
-    dnf remove -y -q aria2 >/dev/null 2>&1 || rc=$?
-  elif command -v yum >/dev/null 2>&1; then
-    yum remove -y -q aria2 >/dev/null 2>&1 || rc=$?
-  elif command -v apk >/dev/null 2>&1; then
-    apk del aria2 >/dev/null 2>&1 || rc=$?
-  else
-    err "找不到支持的包管理器，请手动卸载 aria2 包"
-    rc=1
-  fi
-  # 以「命令是否还在」为准判断结果，比包管理器退出码更可靠（如包本就不存在时 purge 会返回非 0）
-  if ! command -v aria2c >/dev/null 2>&1; then
-    ok "aria2 软件包已卸载"
-  else
-    warn "aria2c 仍存在，卸载可能未成功（包管理器退出码 $rc），请手动检查"
-  fi
-
-  # 4) 残留自检
-  hr
-  info "残留自检："
-  local left=0 x
-  command -v aria2c >/dev/null 2>&1 && { err "aria2c 命令仍存在"; left=1; }
-  pgrep -x aria2c >/dev/null 2>&1 && { err "aria2c 进程仍在运行"; left=1; }
-  pgrep -f "python3 -m http\.server.*--directory /opt/downloads" >/dev/null 2>&1 && { err "网页下载服务仍在运行"; left=1; }
-  [ -e /opt/downloads ] && { err "/opt/downloads 仍存在"; left=1; }
-  x=$(find /tmp -maxdepth 1 \( -name 'aria2*.log' -o -name 'http-[0-9]*.log' \) -print 2>/dev/null)
-  if [ -n "$x" ]; then
-    err "以下日志仍存在："
-    printf '%s\n' "$x" | sed 's/^/    /'
-    left=1
-  fi
-  if command -v dpkg-query >/dev/null 2>&1; then
-    dpkg-query -W -f='${db:Status-Abbrev}\n' aria2 2>/dev/null | grep -q '^rc' && warn "dpkg 中 aria2 仍有 rc 状态记录（非文件残留）"
-    # 孤儿依赖：libaria2-0 若还装着（自动包、又无人依赖）算残留
-    if dpkg-query -W -f='${Status}' libaria2-0 2>/dev/null | grep -q 'install ok installed'; then
-      local rdep2 inuse2=0 p2
-      rdep2="$(apt-cache rdepends libaria2-0 2>/dev/null | sed '1,/Reverse Depends:/d' | sed 's/^[[:space:]|]*//' | grep -vE '^libaria2-0$' | tr '\n' ' ')"
-      for p2 in $rdep2; do
-        dpkg-query -W -f='${Status}' "$p2" 2>/dev/null | grep -q 'install ok installed' && { inuse2=1; break; }
-      done
-      [ "$inuse2" = 0 ] && { err "孤儿依赖 libaria2-0 仍存在"; left=1; }
-    fi
-  fi
-  # apt 缓存里的 aria2 安装包
-  x="$(ls /var/cache/apt/archives/aria2_*.deb /var/cache/apt/archives/libaria2-0_*.deb /var/cache/apt/archives/libaria2-0-dev_*.deb 2>/dev/null)"
-  if [ -n "$x" ]; then
-    err "apt 缓存仍有 aria2 安装包："
-    printf '%s\n' "$x" | sed 's/^/    /'
-    left=1
-  fi
-  if [ "$left" = 0 ]; then
-    ok "未发现残留，卸载干净"
-  else
-    warn "仍有上述残留，请按提示手动处理"
-  fi
-  hr
-}
-
-act_aria2() {
-  step "aria2 下载工具"
-  local choice url id log free_mb lastprog lastfile port myip srvport
-  while true; do
-    echo
-    info "  1) 安装 aria2"
-    info "  2) 下载（输入磁力链接或直链）"
-    info "  3) 查看下载进度"
-    info "  4) 清除下载文件"
-    info "  5) 网页下载服务（开端口，浏览器里下）"
-    info "  6) 卸载 aria2（含下载文件，彻底清理）"
-    info "  0) 返回"
-    if ! ask "  请选择 [0-6]: " choice; then return 0; fi
-    case "$choice" in
-      1)
-        _aria2_ensure_installed || continue
-        mkdir -p /opt/downloads
-        ok "下载目录：/opt/downloads"
-        echo
-        df -h /opt
-        ;;
-      2)
-        _aria2_ensure_installed || continue
-        mkdir -p /opt/downloads
-        if ! ask "  输入下载地址（磁力链接或 http(s) 直链）: " url; then continue; fi
-        url="$(printf '%s' "$url" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')"
-        # 粘贴时可能带上首尾引号，先剥掉
-        url="${url#\"}"; url="${url%\"}"
-        url="${url#"'"}"; url="${url%"'"}"
-        if [ -z "$url" ]; then warn "地址为空，已取消"; continue; fi
-        case "$url" in
-          magnet:\?*|http://*|https://*) ;;
-          *) err "地址格式不对：只支持 magnet:? 开头的磁力链接或 http(s) 直链"; continue ;;
-        esac
-        # 按完整参数匹配：子串匹配会把「同一文件不同参数的直链」误判为重复
-        if pgrep -a aria2c 2>/dev/null | awk -v u="$url" '{for(i=1;i<=NF;i++) if($i==u) f=1} END{exit f?0:1}'; then
-          warn "这个地址正在下载中，重复添加已跳过"
-          continue
-        fi
-        # 用 -BM 取兆数比较：-BG 向上取整，1.5G 会显示成 2G，跳过「不足 2G」警告
-        free_mb=$(df --output=avail -BM /opt 2>/dev/null | tail -1 | tr -dc '0-9')
-        if [ -n "$free_mb" ] && [ "$free_mb" -lt 2048 ] 2>/dev/null; then
-          warn "/opt 可用空间不足 2G（剩余约 ${free_mb}M），大文件可能下到一半失败"
-          confirm "仍要继续吗？" || continue
-        fi
-        id="$(date +%Y%m%d-%H%M%S)-$RANDOM"
-        log="/tmp/aria2-$id.log"
-        # 直接后台启动，不包子 shell：( ... & ) 会留一个 bash 父进程攥着终端不退出
-        setsid aria2c --dir=/opt/downloads --seed-time=0 --bt-tracker="$ARIA2_TRACKERS" "$url" >"$log" 2>&1 < /dev/null &
-        sleep 2
-        # 小文件直链可能在 2 秒内下完退出，单看进程会误报「启动失败」。
-        # 进程还在 = 下载中；进程已退但日志有 Download complete = 秒下完（也是成功）。
-        if pgrep -a aria2c 2>/dev/null | awk -v u="$url" '{for(i=1;i<=NF;i++) if($i==u) f=1} END{exit f?0:1}' \
-           || grep -qiE 'Download (complete|complete:)|下载完成' "$log" 2>/dev/null; then
-          ok "已开始下载，日志：$log"
-          dim "  选 3 可以查看进度；退出菜单、断开 SSH 都不会停"
-        else
-          err "启动失败，看日志找原因：$log"
-          tail -5 "$log" 2>/dev/null | sed 's/^/  /'
-        fi
-        ;;
-      3)
-        echo
-        if pgrep -x aria2c >/dev/null 2>&1; then
-          info "运行中的下载："
-          pgrep -a aria2c 2>/dev/null | grep -o 'magnet:?[^ ]*\|https\?://[^ ]*' | sed 's/^/  /'
-        else
-          dim "  当前没有正在进行的下载"
-        fi
-        echo
-        info "各任务最新进度："
-        for log in /tmp/aria2-*.log /tmp/aria2.log; do
-          [ -f "$log" ] || continue
-          lastprog=$(grep '^\[#' "$log" 2>/dev/null | tail -1)
-          lastfile=$(grep '^FILE:' "$log" 2>/dev/null | tail -1)
-          [ -n "$lastprog" ] || [ -n "$lastfile" ] || continue
-          printf '  %s\n' "$(basename "$log")"
-          [ -n "$lastprog" ] && printf '    %s\n' "$lastprog"
-          [ -n "$lastfile" ] && printf '    %s\n' "$lastfile"
-        done
-        echo
-        info "已下载文件（/opt/downloads）："
-        if [ -d /opt/downloads ] && [ -n "$(ls -A /opt/downloads 2>/dev/null)" ]; then
-          ls -lh /opt/downloads | sed 's/^/  /'
-          du -sh /opt/downloads 2>/dev/null | sed 's/^/  合计：/'
-        else
-          dim "  下载目录为空"
-        fi
-        ;;
-      4)
-        if [ ! -d /opt/downloads ] || [ -z "$(ls -A /opt/downloads 2>/dev/null)" ]; then
-          dim "下载目录已经是空的，没什么可清"
-          continue
-        fi
-        echo
-        ls -lh /opt/downloads | sed 's/^/  /'
-        du -sh /opt/downloads 2>/dev/null | sed 's/^/  合计：/'
-        if pgrep -x aria2c >/dev/null 2>&1; then
-          warn "有下载正在进行，清除会先停止它们"
-        fi
-        if ! confirm "确定删除 /opt/downloads 下的全部文件吗？"; then warn "已取消"; continue; fi
-        pkill -x aria2c 2>/dev/null || true
-        sleep 1
-        # find -delete 连隐藏文件一起清（glob 的 * 匹配不到点文件）
-        find /opt/downloads -mindepth 1 -delete 2>/dev/null
-        rm -f /tmp/aria2*.log
-        if [ -z "$(ls -A /opt/downloads 2>/dev/null)" ]; then
-          ok "已清除"
-        else
-          err "清除不完全，/opt/downloads 里还有文件残留"
-        fi
-        ;;
-      5)
-        if ! command -v python3 >/dev/null 2>&1; then
-          err "没找到 python3，装一下再用：apt install -y python3"
-          continue
-        fi
-        # ss 属于 iproute2，精简系统可能没装 —— 没有就装，否则下面端口检查和启动验证都读不到
-        if ! command -v ss >/dev/null 2>&1; then
-          if   command -v apt-get >/dev/null 2>&1; then DEBIAN_FRONTEND=noninteractive apt-get install -y -qq iproute2 >/dev/null 2>&1 || true
-          elif command -v dnf     >/dev/null 2>&1; then dnf install -y -q iproute2 >/dev/null 2>&1 || true
-          elif command -v yum     >/dev/null 2>&1; then yum install -y -q iproute2 >/dev/null 2>&1 || true
-          elif command -v apk     >/dev/null 2>&1; then apk add --no-cache iproute2 >/dev/null 2>&1 || true
-          fi
-        fi
-        mkdir -p /opt/downloads
-        srvport=$(pgrep -a -f "python3 -m http\.server.*--directory /opt/downloads" 2>/dev/null | grep -o 'http.server [0-9]*' | awk '{print $2}' | head -1)
-        if [ -n "$srvport" ]; then
-          myip=""
-          if [ "$HAVE_CURL" = 1 ]; then
-            myip=$(curl -4 -s --max-time 5 https://ifconfig.me 2>/dev/null)
-          fi
-          [ -n "$myip" ] || myip=$(hostname -I 2>/dev/null | awk '{print $1}')
-          ok "网页下载服务运行中：http://${myip:-服务器IP}:$srvport"
-          warn "  注意：此服务无密码、明文传输，任何能访问该端口的人都能列出并下载 /opt/downloads 全部文件"
-          warn "  建议仅在受信任网络使用，或配合防火墙限制来源 IP；用完立即关闭"
-          if confirm "是否关闭它？"; then
-            # 只关本工具启动的那个（端口 + /opt/downloads 目录都对上才杀），不碰别的 http.server
-            pkill -f "python3 -m http\.server $srvport --directory /opt/downloads" 2>/dev/null || true
-            sleep 1
-            if pgrep -f "python3 -m http\.server $srvport --directory /opt/downloads" >/dev/null 2>&1; then
-              warn "关闭失败，请手动处理"
-            else
-              ok "已关闭"
-            fi
-          fi
-          continue
-        fi
-        if ! ask "  端口 [默认 8000]: " port; then continue; fi
-        port="${port:-8000}"
-        if ! [ "$port" -ge 1 ] 2>/dev/null || [ "$port" -gt 65535 ] 2>/dev/null; then
-          err "端口不合法：$port"; continue
-        fi
-        if ss -tln 2>/dev/null | grep -q ":$port "; then
-          err "端口 $port 已被占用，换一个"; continue
-        fi
-        # 直接后台启动，不包子 shell：( ... & ) 会留一个 bash 父进程攥着终端不退出
-        setsid python3 -m http.server "$port" --directory /opt/downloads >/tmp/http-"$port".log 2>&1 < /dev/null &
-        sleep 1
-        if ss -tln 2>/dev/null | grep -q ":$port "; then
-          myip=""
-          if [ "$HAVE_CURL" = 1 ]; then
-            myip=$(curl -4 -s --max-time 5 https://ifconfig.me 2>/dev/null)
-          fi
-          [ -n "$myip" ] || myip=$(hostname -I 2>/dev/null | awk '{print $1}')
-          ok "已开启：http://${myip:-服务器IP}:$port"
-          warn "  注意：此服务无密码、明文传输，任何能访问该端口的人都能列出并下载 /opt/downloads 全部文件"
-          warn "  建议仅在受信任网络使用，或配合防火墙限制来源 IP；用完回来选 5 关闭"
-        else
-          err "启动失败，看日志：/tmp/http-$port.log"
-        fi
-        ;;
-      6) _aria2_uninstall ;;
-      0) return 0 ;;
-      *) err "无效选项：$choice" ;;
-    esac
-  done
-}
 
 act_docker() {
   step "Docker 安装 —— 容器化应用的前置依赖"
@@ -3084,92 +2630,6 @@ act_docker() {
   fi
 }
 
-act_nginx() {
-  step "Nginx 安装 —— 高性能 Web 服务器 / 反向代理"
-  if command -v nginx >/dev/null 2>&1; then
-    ok "Nginx 已安装：$(nginx -v 2>&1)"
-    printf '    可执行文件: %s\n' "$(command -v nginx)"
-    local cpath
-    cpath=$(nginx -V 2>&1 | grep -oE -- '--conf-path=[^ ]+' | cut -d= -f2)
-    [ -z "$cpath" ] && cpath="/etc/nginx/nginx.conf"
-    printf '    配置文件  : %s\n' "$cpath"
-    printf '    服务状态  : '; systemctl is-active nginx 2>/dev/null || echo unknown
-    printf '    开机自启  : '; systemctl is-enabled nginx 2>/dev/null || echo disabled
-    echo
-    dim "  已安装，跳过（重装会覆盖配置，请先备份）"
-    dim "  常用命令："
-    dim "    nginx -t                  测试配置语法"
-    dim "    systemctl reload nginx    平滑重载配置"
-    dim "    systemctl restart nginx   重启"
-    return 0
-  fi
-
-  local mgr; mgr=$(_ssh_pkg_mgr)
-  [ "$mgr" = none ] && { err "未识别的包管理器，请手动安装 nginx"; return 1; }
-  info "包管理器：$mgr"
-  echo
-  dim "  将安装发行版官方源里的 nginx（稳定版）"
-  dim "  装完自动启动并设开机自启，默认监听 80"
-  echo
-  if ! confirm "确认安装？"; then warn "已取消"; return 0; fi
-
-  # apt 等锁（复用 v3.59 给 fail2ban 的那套）：系统更新/unattended-upgrades 常占锁
-  if [ "$mgr" = apt ]; then
-    local _wait=0 _holder
-    _holder=$(_apt_lock_holder)
-    while [ -n "$_holder" ] && [ "$_wait" -lt 24 ]; do
-      if [ "$_wait" -eq 0 ]; then
-        warn "检测到 apt 正被占用（系统更新/其他安装），等待锁释放..."
-        printf '%s\n' "$_holder" | sed 's/^/      /'
-      fi
-      _wait=$((_wait + 1)); sleep 5
-      _holder=$(_apt_lock_holder)
-    done
-    if [ -n "$_holder" ]; then
-      warn "等待 2 分钟后 apt 仍被占用，本次跳过安装"
-      dim "  稍后手动：apt-get install -y nginx"
-      return 0
-    fi
-  fi
-
-  step "执行安装（约 30 秒 - 2 分钟）"
-  local out rc=0
-  case "$mgr" in
-    apt)      apt-get update -qq 2>/dev/null || true
-              out=$(DEBIAN_FRONTEND=noninteractive apt-get install -y nginx 2>&1) || rc=$? ;;
-    dnf|yum)  out=$($mgr install -y nginx 2>&1) || rc=$? ;;
-    apk)      out=$(apk add --no-cache nginx 2>&1) || rc=$? ;;
-    zypper)   out=$(zypper --non-interactive install nginx 2>&1) || rc=$? ;;
-  esac
-  if [ "$rc" -ne 0 ]; then
-    warn "安装报错（退出码 $rc），输出如下："
-    printf '%s\n' "$out" | tail -8 | sed 's/^/    /'
-  fi
-
-  echo
-  if command -v nginx >/dev/null 2>&1; then
-    ok "Nginx 已安装：$(nginx -v 2>&1)"
-    if command -v systemctl >/dev/null 2>&1; then
-      systemctl enable --now nginx >/dev/null 2>&1 || warn "启动失败，检查 80 端口是否被占用"
-      printf '    服务状态  : '; systemctl is-active nginx 2>/dev/null || echo inactive
-      printf '    开机自启  : '; systemctl is-enabled nginx 2>/dev/null || echo disabled
-    fi
-    echo
-    dim "  配置目录  : /etc/nginx/（站点配置在 conf.d/ 与 sites-enabled/）"
-    dim "  测试配置  : nginx -t"
-    dim "  重载配置  : systemctl reload nginx"
-    # 端口占用提醒：这 Machines 上 80/443 可能已被面板容器占用
-    if command -v ss >/dev/null 2>&1 && ss -tln 2>/dev/null | grep -qE ':80 |:443 '; then
-      echo
-      warn "检测到 80/443 已被占用（如面板容器），nginx 可能起不来"
-      dim "  处理：改 nginx 监听端口，或停掉占用端口的服务"
-    fi
-  else
-    err "安装失败，nginx 命令仍不存在"
-    dim "  请检查软件源，或手动：apt-get install -y nginx"
-    return 1
-  fi
-}
 
 act_flyx() {
   step "Flyx 面板 —— 一键安装脚本（kure29/flyx）"
@@ -3527,7 +2987,7 @@ banner() {
     printf '  %s✔%s %s 命令已安装，任何地方输入 %s%s%s 即可打开本菜单\n' \
       "$GREEN" "$NC" "$CMD_NAME" "$BOLD" "$CMD_NAME" "$NC"
   else
-    printf '  %s提示：选 20 安装 %s%s%s 命令，以后直接敲 %s%s%s 进菜单%s\n' \
+    printf '  %s提示：选 18 安装 %s%s%s 命令，以后直接敲 %s%s%s 进菜单%s\n' \
       "$DIM" "$BOLD" "$CMD_NAME" "$NC" "$BOLD" "$CMD_NAME" "$NC" "$NC"
   fi
   echo
@@ -3541,20 +3001,17 @@ menu() {
   printf '  %s%2s)%s  SSH 加固（内置）\n' "$CYAN$BOLD" "5" "$NC"
   printf '  %s%2s)%s  IPv6 管理\n' "$CYAN$BOLD" "6" "$NC"
   printf '  %s%2s)%s  Docker 安装\n' "$CYAN$BOLD" "7" "$NC"
-  printf '  %s%2s)%s  Emby 反代\n' "$CYAN$BOLD" "8" "$NC"
-  printf '  %s%2s)%s  Flyx 面板\n' "$CYAN$BOLD" "9" "$NC"
-  printf '  %s%2s)%s  DStatus 面板安装\n' "$CYAN$BOLD" "10" "$NC"
-  printf '  %s%2s)%s  妙妙屋X 安装\n' "$CYAN$BOLD" "11" "$NC"
-  printf '  %s%2s)%s  Komari Lite\n' "$CYAN$BOLD" "12" "$NC"
-  printf '  %s%2s)%s  NodeQuality\n' "$CYAN$BOLD" "13" "$NC"
-  printf '  %s%2s)%s  TcpQuality\n' "$CYAN$BOLD" "14" "$NC"
-  printf '  %s%2s)%s  iperf3 服务端\n' "$CYAN$BOLD" "15" "$NC"
-  printf '  %s%2s)%s  Speedtest 测速\n' "$CYAN$BOLD" "16" "$NC"
-  printf '  %s%2s)%s  aria2 下载工具\n' "$CYAN$BOLD" "17" "$NC"
-  printf '  %s%2s)%s  Nginx 安装\n' "$CYAN$BOLD" "18" "$NC"
-  printf '  %s%2s)%s  查看系统状态汇总\n' "$CYAN$BOLD" "19" "$NC"
-  printf '  %s%2s)%s  安装/卸载 qc 快捷命令\n' "$CYAN$BOLD" "20" "$NC"
-  printf '  %s%2s)%s  %s重装系统 (DD)%s\n' "$CYAN$BOLD" "21" "$NC" "$RED" "$NC"
+  printf '  %s%2s)%s  Flyx 面板\n' "$CYAN$BOLD" "8" "$NC"
+  printf '  %s%2s)%s  DStatus 面板安装\n' "$CYAN$BOLD" "9" "$NC"
+  printf '  %s%2s)%s  妙妙屋X 安装\n' "$CYAN$BOLD" "10" "$NC"
+  printf '  %s%2s)%s  Komari Lite\n' "$CYAN$BOLD" "11" "$NC"
+  printf '  %s%2s)%s  NodeQuality\n' "$CYAN$BOLD" "12" "$NC"
+  printf '  %s%2s)%s  TcpQuality\n' "$CYAN$BOLD" "13" "$NC"
+  printf '  %s%2s)%s  iperf3 服务端\n' "$CYAN$BOLD" "14" "$NC"
+  printf '  %s%2s)%s  Speedtest 测速\n' "$CYAN$BOLD" "15" "$NC"
+  printf '  %s%2s)%s  查看系统状态汇总\n' "$CYAN$BOLD" "16" "$NC"
+  printf '  %s%2s)%s  安装/卸载 qc 快捷命令\n' "$CYAN$BOLD" "17" "$NC"
+  printf '  %s%2s)%s  %s重装系统 (DD)%s\n' "$CYAN$BOLD" "18" "$NC" "$RED" "$NC"
   printf '  %s%2s)%s  %s退出%s\n' "$CYAN$BOLD" "0" "$NC" "$DIM" "$NC"
   hr
 }
@@ -3564,7 +3021,7 @@ main() {
   while true; do
     banner
     menu
-    if ! ask "  ${BOLD}请输入选项${NC} [0-21]: " choice; then
+    if ! ask "  ${BOLD}请输入选项${NC} [0-18]: " choice; then
       printf '\n  %s输入结束，退出%s\n\n' "$CYAN" "$NC"; exit 0
     fi
     case "${choice:-}" in
@@ -3575,20 +3032,17 @@ main() {
       5)  act_keysh ;;
       6)  act_ipv6 ;;
       7)  act_docker ;;
-      8) act_embyproxy ;;
-      9) act_flyx ;;
-      10) act_dstatus ;;
-      11) act_miaomiaowux ;;
-      12) act_lite ;;
-      13) act_nodequality ;;
-      14) act_tcpquality ;;
-      15) act_iperf3 ;;
-      16) act_speedtest ;;
-      17) act_aria2 ;;
-      18) act_nginx ;;
-      19) act_status ;;
-      20) act_qc_menu ;;
-      21) act_reinstall ;;
+      8) act_flyx ;;
+      9) act_dstatus ;;
+      10) act_miaomiaowux ;;
+      11) act_lite ;;
+      12) act_nodequality ;;
+      13) act_tcpquality ;;
+      14) act_iperf3 ;;
+      15) act_speedtest ;;
+      16) act_status ;;
+      17) act_qc_menu ;;
+      18) act_reinstall ;;
 
       0|q|Q|quit|exit) printf '\n  %s再见%s\n\n' "$CYAN" "$NC"; exit 0 ;;
       "") continue ;;
@@ -3614,19 +3068,16 @@ VPS 常用工具箱
   bbrv3         BBRv3 内核（byJoey/Actions-bbr-v3，装内核）
   key           SSH 加固（内置：密钥/密码开关/Fail2Ban/改端口）
   key-init      一键 SSH 初始化（非交互：清密钥/导公钥/改端口/装F2B）
-  emby          emby-rp —— Emby HTTPS 反代（Caddy/Nginx，含前后端分离）
   lite          Komari Lite Agent
   nodequality   NodeQuality 测评
   tcpquality    TcpQuality 测试
   iperf3        iperf3 服务端（状态 / 启动 / 停止，用完可关）
   speedtest     Speedtest 测速（Ookla 官方 CLI，安装/测速/卸载）
-  aria2         aria2 下载工具（安装 / 下载 / 进度 / 清除 / 网页下载）
   warp          WARP (warp-go) —— 给纯 IPv6 机器加 IPv4 出口
   ipv6          IPv6 管理 —— 临时/永久禁用或恢复
   flyx          Flyx 面板 —— 一键安装脚本（kure29/flyx）
   mmwx          妙妙屋X 主控安装（一键安装脚本）
   docker        安装 Docker（官方脚本）
-  nginx         安装 Nginx（发行版官方源，含服务自启）
   qc            安装/卸载 qc 快捷命令
   dstatus       DStatus 面板安装（Docker 版，端口 5555）
   install       安装 qc 快捷命令，装完自动进入菜单
@@ -3645,19 +3096,16 @@ case "${1:-}" in
   bbrv3|bbr3|kernel)      act_bbrv3 ;;
   key|key.sh)             act_keysh ;;
   key-init|ssh-init)      shift; act_key_init "$@" ;;
-  emby|embyproxy|ep)      act_embyproxy ;;
   lite|komari)            act_lite ;;
   nodequality|nq)         act_nodequality ;;
   tcpquality|tq)          act_tcpquality ;;
   iperf3|iperf)           act_iperf3 ;;
   speedtest|st)           act_speedtest ;;
-  aria2)                  act_aria2 ;;
   warp|warpgo|warp-go)    act_warpgo ;;
   ipv6|ipv6mgr)           act_ipv6 ;;
   flyx|flyxpanel) act_flyx ;;
   mmwx|miaomiaowux) act_miaomiaowux ;;
   docker|dockerd)         act_docker ;;
-  nginx|nginx-install)    act_nginx ;;
   qc|cmd)                 act_qc_menu ;;
   dstatus|dstatus-install) act_dstatus ;;
   install)
