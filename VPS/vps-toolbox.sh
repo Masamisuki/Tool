@@ -16,7 +16,7 @@
 # ==============================================================================
 set -uo pipefail
 
-VERSION="3.64"
+VERSION="3.65"
 
 # 安装后的命令名
 CMD_NAME="qc"
@@ -550,6 +550,41 @@ _ssh_init() {
   fi
 }
 
+# Fail2Ban 服务启停：兼容 systemd / openrc / sysvinit。
+# 原实现一律用 systemctl，Alpine(openrc)、Gentoo 上装了也起不来。
+_ssh_f2b_service() {
+  local action="$1"
+  case "$(_ssh_init)" in
+    systemd)
+      case "$action" in
+        unmask)  systemctl unmask fail2ban >/dev/null 2>&1 || true ;;
+        enable)  systemctl enable fail2ban >/dev/null 2>&1 || true ;;
+        start)   systemctl start fail2ban >/dev/null 2>&1 ;;
+        stop)    systemctl stop fail2ban >/dev/null 2>&1 ;;
+        restart) systemctl restart fail2ban >/dev/null 2>&1 ;;
+        disable) systemctl disable fail2ban >/dev/null 2>&1 ;;
+      esac ;;
+    openrc)
+      case "$action" in
+        enable)  rc-update add fail2ban default >/dev/null 2>&1 || true ;;
+        start)   rc-service fail2ban start >/dev/null 2>&1 ;;
+        stop)    rc-service fail2ban stop >/dev/null 2>&1 ;;
+        restart) rc-service fail2ban restart >/dev/null 2>&1 ;;
+        disable) rc-update del fail2ban default >/dev/null 2>&1 || true ;;
+        unmask)  : ;;
+      esac ;;
+    sysvinit)
+      case "$action" in
+        enable)  update-rc.d fail2ban defaults >/dev/null 2>&1 || true ;;
+        start)   service fail2ban start >/dev/null 2>&1 ;;
+        stop)    service fail2ban stop >/dev/null 2>&1 ;;
+        restart) service fail2ban restart >/dev/null 2>&1 ;;
+        disable) update-rc.d fail2ban remove >/dev/null 2>&1 || true ;;
+        unmask)  : ;;
+      esac ;;
+  esac
+}
+
 # 读取当前真正生效的端口：sshd -T 优先，再退回配置文件
 _ssh_get_port() {
   local bin="" p=""
@@ -819,9 +854,9 @@ _ssh_f2b_install() {
   # 生成配置 + 建数据库目录
   [ -f "$_SSH_JAIL" ] || _ssh_f2b_gen_jail > "$_SSH_JAIL"
   mkdir -p /var/lib/fail2ban && chmod 755 /var/lib/fail2ban
-  systemctl unmask fail2ban >/dev/null 2>&1 || true
-  systemctl enable fail2ban >/dev/null 2>&1 || true
-  systemctl restart fail2ban >/dev/null 2>&1
+  _ssh_f2b_service unmask
+  _ssh_f2b_service enable
+  _ssh_f2b_service restart
   sleep 2
   if fail2ban-client ping >/dev/null 2>&1; then
     ok "Fail2Ban 已安装并运行"
@@ -837,8 +872,8 @@ _ssh_f2b_uninstall() {
     warn "已取消"; return 0
   fi
   local mgr; mgr=$(_ssh_pkg_mgr)
-  systemctl stop fail2ban >/dev/null 2>&1
-  systemctl disable fail2ban >/dev/null 2>&1
+  _ssh_f2b_service stop
+  _ssh_f2b_service disable
   case "$mgr" in
     apt)  DEBIAN_FRONTEND=noninteractive apt-get purge -y -qq fail2ban python3-systemd >/dev/null 2>&1
           apt-get autoremove -y --purge >/dev/null 2>&1 ;;
@@ -886,7 +921,7 @@ _ssh_f2b_set() {
     END { if (!done) print k " = " v }
   ' "$_SSH_JAIL" > "$tmp"
   cp "$tmp" "$_SSH_JAIL" && rm -f "$tmp"
-  systemctl restart fail2ban >/dev/null 2>&1
+  _ssh_f2b_service restart
   ok "已设置 $key = $val"
 }
 
@@ -925,9 +960,9 @@ _ssh_f2b_menu() {
     case "$c" in
       1) _ssh_f2b_install ;;
       2) if fail2ban-client ping >/dev/null 2>&1; then
-           systemctl stop fail2ban >/dev/null 2>&1; warn "已停止"
+           _ssh_f2b_service stop; warn "已停止"
          else
-           systemctl start fail2ban >/dev/null 2>&1; ok "已启动"
+           _ssh_f2b_service start; ok "已启动"
          fi ;;
       3) local v; ask "  新值（回车取消）: " v || continue
          [ -n "$v" ] && [[ "$v" =~ ^[0-9]+$ ]] && _ssh_f2b_set maxretry "$v" || warn "无效值" ;;
@@ -1106,16 +1141,19 @@ _ssh_gh_keys() {
 # .keys 端点返回纯公钥文本，每行一把；也接受用户直接贴完整 URL
 _ssh_key_from_github() {
   step "从 GitHub 拉取公钥"
-  local input url tmp content nkeys user=""
+  local input url tmp content nkeys user="" full_url=0
   ask "  GitHub 用户名或完整 .keys 链接: " input || { echo; return 0; }
   [ -z "$input" ] && { warn "没有输入"; return 0; }
   case "$input" in
-    http://*|https://*) url="$input" ;;
+    http://*|https://*) url="$input"; full_url=1 ;;
     */*)  url="https://github.com/${input}" ;;                 # 已是 user/... 形式
     *)    user="$input"; url="https://github.com/${input}.keys" ;;  # 纯用户名
   esac
-  # 没带 .keys 又不是完整链接时补上（避免拉到 HTML 主页）
-  case "$url" in *.keys) ;; *) url="${url%/}.keys" ;; esac
+  # 只对非完整链接补 .keys（避免拉到 HTML 主页）。
+  # 用户贴的完整 raw 链接必须原样使用，否则会被改成 xxx.keys 导致 404。
+  if [ "$full_url" -eq 0 ]; then
+    case "$url" in *.keys) ;; *) url="${url%/}.keys" ;; esac
+  fi
   dim "  拉取 $url"
   tmp=$(mktemp)
   if [ -n "$user" ]; then
@@ -1292,8 +1330,8 @@ _ssh_restore_one() {
 _ssh_f2b_purge_quiet() {
   command -v fail2ban-client >/dev/null 2>&1 || { dim "  Fail2Ban 未安装，跳过"; return 0; }
   local mgr; mgr=$(_ssh_pkg_mgr)
-  systemctl stop fail2ban >/dev/null 2>&1
-  systemctl disable fail2ban >/dev/null 2>&1
+  _ssh_f2b_service stop
+  _ssh_f2b_service disable
   case "$mgr" in
     apt)  DEBIAN_FRONTEND=noninteractive apt-get purge -y -qq fail2ban python3-systemd >/dev/null 2>&1
           apt-get autoremove -y --purge >/dev/null 2>&1 ;;
@@ -1353,7 +1391,10 @@ _ssh_key_del_toolmark() {
   step "删除本工具导入的公钥"
   local auth="$_SSH_AUTH" tmp marked removed
   [ -f "$auth" ] || { warn "没有公钥文件 $_SSH_AUTH"; return 0; }
-  marked=$(grep -cE '\[[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2}\|' "$auth" 2>/dev/null || echo 0)
+  # grep -c 无匹配时自身已输出 0 且返回 1，再 || echo 0 会得到 "0\n0"，
+  # 导致下面的 [ -eq ] 报 integer expression expected 而早退失效。
+  marked=$(grep -cE '\[[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2}\|' "$auth" 2>/dev/null || true)
+  [ -z "$marked" ] && marked=0
   [ "${marked:-0}" -eq 0 ] && { warn "没有发现本工具导入的公钥"; return 0; }
   warn "将删除 $marked 把带本工具标记的公钥（其余公钥保留）"
   if ! confirm_explicit "确认删除？请输入 yes"; then warn "已取消"; return 0; fi
@@ -1733,7 +1774,8 @@ _ipv6_write_conf() {
       echo "net.ipv6.conf.${i}.disable_ipv6 = 1"
     done
     echo "net.ipv6.conf.lo.disable_ipv6 = 0"
-  } > /etc/sysctl.d/99-disable-ipv6.conf
+  } > /etc/sysctl.d/99-disable-ipv6.conf || return 1
+  [ -s /etc/sysctl.d/99-disable-ipv6.conf ] || return 1
 }
 
 _ipv6_restore_hint() {
@@ -1752,7 +1794,7 @@ _ipv6_restore_hint() {
   local tool=""
   if [ -d /etc/netplan ] && ls /etc/netplan/*.yaml >/dev/null 2>&1; then
     tool="netplan";  dim "  Ubuntu(netplan):  netplan apply"
-  elif [ -f /etc/network/interfaces ]; then
+  elif [ -f /etc/network/interfaces ] && grep -qE '^[[:space:]]*(iface|auto|allow-|source)' /etc/network/interfaces 2>/dev/null; then
     tool="ifupdown"; dim "  Debian(ifupdown): systemctl restart networking"
   elif systemctl is-active --quiet systemd-networkd 2>/dev/null; then
     tool="networkd"; dim "  networkd:         systemctl restart systemd-networkd"
@@ -1814,10 +1856,15 @@ _ipv6_write_helper() {
   mkdir -p "$(dirname "$p")" || return 1
   cat > "$p" <<'IPV6_HELPER_EOF'
 #!/bin/sh
-# 由 vps-toolbox 生成：开机后把每个非 lo 接口的 IPv6 关掉。
+# 由 vps-toolbox 生成：开机后把每个物理网卡的 IPv6 关掉。
+# 排除 docker/veth/cni 等虚拟网卡，与主流程 _ipv6_ifs() 一致，
+# 否则 Docker/K8s 主机的容器网桥 IPv6 会被误关。
 for d in /sys/class/net/*; do
   n=${d##*/}
   [ "$n" = "lo" ] && continue
+  case "$n" in
+    docker*|br-*|veth*|virbr*|cni*|flannel*|cali*|kube*|podman*|lxc*) continue ;;
+  esac
   sysctl -q -w "net.ipv6.conf.$n.disable_ipv6=1" 2>/dev/null || true
 done
 sysctl -q -w net.ipv6.conf.lo.disable_ipv6=0 2>/dev/null || true
@@ -1829,7 +1876,7 @@ IPV6_HELPER_EOF
 _ipv6_write_service() {
   local p; p="$(_ipv6_helper_path)"
   _ipv6_write_helper || return 1
-  cat > /etc/systemd/system/disable-ipv6.service <<IPV6_SVC_EOF
+  cat > /etc/systemd/system/disable-ipv6.service <<IPV6_SVC_EOF || return 1
 [Unit]
 Description=Disable IPv6 (vps-toolbox)
 After=network-online.target
@@ -1858,7 +1905,7 @@ _ipv6_remove_service() {
 _ipv6_iface_files() {
   [ -f /etc/network/interfaces ] || return 0
   printf '%s\n' /etc/network/interfaces
-  if grep -qE '^[[:space:]]*source[[:space:]]+/etc/network/interfaces\.d/' /etc/network/interfaces 2>/dev/null; then
+  if grep -qE '^[[:space:]]*(source[[:space:]]+/etc/network/interfaces\.d/|source-directory[[:space:]]+/etc/network/interfaces\.d)' /etc/network/interfaces 2>/dev/null; then
     local f
     for f in /etc/network/interfaces.d/*; do
       [ -f "$f" ] && printf '%s\n' "$f"
@@ -1928,7 +1975,7 @@ _ipv6_disable_permanent() {
     dim "  开机时 ifup 会尝试加这些静态地址（禁了 IPv6 后加不上，会报错）"
     if confirm "先备份并注释掉这些 static 段，再继续禁用？"; then
       # shellcheck disable=SC2086
-      _ipv6_comment_static $static_files || { info "已取消"; return 0; }
+      _ipv6_comment_static $static_files || { _ipv6_restore_new_commented; info "已取消"; return 0; }
     else
       confirm "不注释直接继续？" || { info "已取消"; return 0; }
     fi
@@ -1954,16 +2001,24 @@ _ipv6_disable_permanent() {
     dim "  原始状态已备份到 $bak"
   fi
 
-  _ipv6_write_conf
+  if ! _ipv6_write_conf; then
+    err "写入 /etc/sysctl.d/99-disable-ipv6.conf 失败，已中止（未改运行时）"
+    _ipv6_restore_new_commented
+    return 1
+  fi
   sysctl --system >/dev/null 2>&1
   local bad
   bad="$(_ipv6_apply 1)" || true
 
-  # 落一份开机后再执行一次的服务，保证重启后不会被网络服务改回去
-  _ipv6_write_service
-  systemctl daemon-reload >/dev/null 2>&1 || true
-  systemctl enable disable-ipv6.service >/dev/null 2>&1 || true
-  systemctl restart disable-ipv6.service >/dev/null 2>&1 || true
+  # 落一份开机后再执行一次的服务，保证重启后不会被网络服务改回去。
+  # 非 systemd（Alpine/Gentoo）写不了 service，只 warn，不影响已生效的 sysctl 禁用。
+  if ! _ipv6_write_service; then
+    warn "开机重放服务写入失败（非 systemd 系统可忽略）—— 重启后可能需重新禁用"
+  else
+    systemctl daemon-reload >/dev/null 2>&1 || true
+    systemctl enable disable-ipv6.service >/dev/null 2>&1 || true
+    systemctl restart disable-ipv6.service >/dev/null 2>&1 || true
+  fi
 
   echo
   if _ipv6_is_disabled; then
@@ -2043,6 +2098,9 @@ _ipv6_restore() {
       fi
     else
       dim "IPv6 本来就是启用的，无需操作"
+      # 顺手清掉上次恢复失败留下的 static 注释/备份，否则永远残留
+      IPV6_STATIC_RESTORED=0
+      _ipv6_restore_static_baks
     fi
     return 0
   fi
@@ -2081,6 +2139,11 @@ _ipv6_restore() {
     dim "  排查: grep -rn disable_ipv6 /etc/sysctl.conf /etc/sysctl.d/ 2>/dev/null"
     dim "  以及: sysctl -a | grep 'net.ipv6.conf.*disable_ipv6'"
     dim "  备份已保留：$bak"
+    # 本工具的 conf/service 已在上面删掉；这里要写回去，否则下次进菜单
+    # 会误判为「已启用」而走不到恢复流程，static 注释也永远留着。
+    _ipv6_write_conf >/dev/null 2>&1 || true
+    _ipv6_write_service >/dev/null 2>&1 || true
+    dim "  已恢复本工具的永久配置，下次进菜单可重试恢复"
     return 1
   fi
   # 恢复确认成功后再删备份（以前先删再查，失败就丢了备份）
@@ -2987,7 +3050,7 @@ banner() {
     printf '  %s✔%s %s 命令已安装，任何地方输入 %s%s%s 即可打开本菜单\n' \
       "$GREEN" "$NC" "$CMD_NAME" "$BOLD" "$CMD_NAME" "$NC"
   else
-    printf '  %s提示：选 18 安装 %s%s%s 命令，以后直接敲 %s%s%s 进菜单%s\n' \
+    printf '  %s提示：选 17 安装 %s%s%s 命令，以后直接敲 %s%s%s 进菜单%s\n' \
       "$DIM" "$BOLD" "$CMD_NAME" "$NC" "$BOLD" "$CMD_NAME" "$NC" "$NC"
   fi
   echo
