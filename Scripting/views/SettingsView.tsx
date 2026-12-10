@@ -146,44 +146,62 @@ export function SettingsView() {
   }, [config])
 
   async function changeOutbound(mode: string) {
+    // 先记住旧值：失败时要能回滚，否则界面会停在「已切换」但引擎没变
+    const previous = outbound
     setOutbound(mode)
     try {
       await setOutboundMode(config, mode)
       if (mode === "proxy") {
-        getOutboundGlobal(config).then((r) => setGlobalPolicy(r.policy)).catch(() => {})
-        getRules(config).then((r) => setPolicyChoices(r["available-policies"] ?? [])).catch(() => {})
+        // globalPolicy 为 null 时 Picker 不渲染，必须同时拉全局策略，否则切到 proxy 后看不到选项
+        await Promise.all([
+          getOutboundGlobal(config)
+            .then((r) => setGlobalPolicy(r.policy))
+            .catch(() => {}),
+          getRules(config)
+            .then((r) => setPolicyChoices(r["available-policies"] ?? []))
+            .catch(() => {}),
+        ])
       }
     } catch (e) {
       setEngineError(surgeApiErrorMessage(e))
+      if (previous !== null) setOutbound(previous)
     }
   }
 
   async function changeGlobalPolicy(policy: string) {
+    const previous = globalPolicy
     setGlobalPolicy(policy)
     try {
       await setOutboundGlobal(config, policy)
     } catch (e) {
       setEngineError(surgeApiErrorMessage(e))
+      if (previous !== null) setGlobalPolicy(previous)
     }
   }
 
   async function changeLogLevel(level: string) {
+    const previous = logLevel
     setLogLevel(level)
     try {
       await setSurgeLogLevel(config, level)
       setActionMsg(`日志级别已切换为 ${level}（仅当前会话有效）`)
     } catch (e) {
       setEngineError(surgeApiErrorMessage(e))
+      setLogLevel(previous)
     }
   }
 
-  async function toggleFeature(k: FeatureKey, v: boolean) {
+    async function toggleFeature(k: FeatureKey, v: boolean) {
+    // 记住旧值用于回滚：失败时只重拉全量很容易因网络不好又一次失败，界面就停在错状态
+    const previous = features ? features[k] : undefined
     setFeatures((f) => (f ? { ...f, [k]: v } : f))
     try {
       await setFeature(config, k, v)
     } catch (e) {
       setEngineError(surgeApiErrorMessage(e))
-      loadEngineState()
+      setFeatures((f) =>
+        f && previous !== undefined ? { ...f, [k]: previous } : f
+      )
     }
   }
 
@@ -202,7 +220,7 @@ export function SettingsView() {
         setActionMsg("采样历史已清空")
       }
     } catch (e) {
-      setActionMsg(`操作失败：${e}`)
+      setActionMsg(`操作失败：${surgeApiErrorMessage(e)}`)
     }
   }
 
@@ -419,10 +437,25 @@ function ModulesView() {
   }
 
   useEffect(() => {
-    void load()
+    // 切到新实例时要先清掉上一个实例的报错，否则「加载中…」会跟旧错误横幅长期共存
+    let cancelled = false
+    setError(null)
+    setModules(null)
+    if (needsSetup()) return
+    getModules(config)
+      .then((m) => {
+        if (!cancelled) setModules(m)
+      })
+      .catch((e) => {
+        if (!cancelled) setError(surgeApiErrorMessage(e))
+      })
+    return () => {
+      cancelled = true
+    }
   }, [config])
 
   async function toggleModule(name: string, v: boolean) {
+    const previous = modules
     setModules((m) =>
       m
         ? {
@@ -434,8 +467,10 @@ function ModulesView() {
     try {
       await setModule(config, name, v)
     } catch (e) {
+      // 先把 UI 回滚到点击前的真实状态，再报错。之前先 setError 再 load()，
+      // 两个都是异步，错误提示可能被后到的 load() 清掉，用户看不到任何反馈。
+      setModules(previous)
       setError(surgeApiErrorMessage(e))
-      void load()
     }
   }
 
@@ -576,9 +611,18 @@ function ProfileView() {
 
   useEffect(() => {
     setProfile(null)
+    // 敏感开关切换时会重新拉配置；旧请求晚到不能盖掉新结果，也不能在卸载后 setState
+    let cancelled = false
     getCurrentProfile(config, sensitive)
-      .then((r) => setProfile(typeof r === "string" ? r : r.profile ?? ""))
-      .catch((e) => setError(surgeApiErrorMessage(e)))
+      .then((r) => {
+        if (!cancelled) setProfile(typeof r === "string" ? r : r.profile ?? "")
+      })
+      .catch((e) => {
+        if (!cancelled) setError(surgeApiErrorMessage(e))
+      })
+    return () => {
+      cancelled = true
+    }
   }, [config, sensitive])
 
   const sections = profile ? parseProfileSections(profile) : []

@@ -739,13 +739,22 @@ export const testDnsDelay = (c: SurgeConfig, domain: string) =>
 /** 官方文档标注的版本；TestFlight 的 5.102.x 构建即 5.23 RC，面板只看端点是否响应，不比较版本号 */
 export const API_523_MIN_VERSION = "Surge iOS 5.23 / Mac 6.10（含 TestFlight 5.102）"
 
-export type EngineInfo = { version?: string; build?: string; system?: string }
+export type EngineInfo = { version?: string; build?: string; system?: string; queryFailed?: boolean }
 
-/** 正在响应 HTTP API 的 Surge 引擎版本：优先响应头，其次 $environment（需脚本功能开启） */
+/**
+ * 正在响应 HTTP API 的 Surge 引擎版本：优先响应头，其次 $environment（需脚本功能开启）。
+ *
+ * 注意：两个子请求都自带 catch，所以本函数**从不抛错**。调用方不能拿 .catch 区分
+ * 「查询失败」与「真的查不到版本」，否则会把网络超时误报成「脚本功能未开启」。
+ * 失败时用 queryFailed 标记出来，由调用方决定文案。
+ */
 export async function getEngineInfo(c: SurgeConfig): Promise<EngineInfo> {
   const probe = await probeOutbound(c).catch(() => null)
   if (probe?.version || probe?.build) return { version: probe.version, build: probe.build }
   const raw = await evaluateScript(c, "$done($environment)", "generic", 3).catch(() => null)
+  // raw 为 null 说明 evaluate 请求本身失败（超时 / 断网 / 脚本功能关闭都是这个表现），
+  // 此时无法断定究竟是哪一种，只能标为「查询失败」
+  if (raw == null) return { queryFailed: true }
   return parseEngineInfo(raw)
 }
 

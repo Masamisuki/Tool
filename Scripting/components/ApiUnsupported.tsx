@@ -5,11 +5,11 @@ import { useStoreSelector } from "../lib/store"
 import { TONES } from "../lib/ui"
 import { InfoRow } from "./Kit"
 
-const ENGINE_QUERY_FAILED = "__query_failed__"
-
 function engineText(e: EngineInfo | null): string {
   if (e === null) return "读取中…"
-  if (e.build === ENGINE_QUERY_FAILED) return "查询失败（本轮请求超时或网络不可达）"
+  // getEngineInfo 不会抛错，失败信息只能靠 queryFailed 传递，
+  // 用 .catch 判断是本文件上一版的做法，它永远不会触发（死代码）
+  if (e.queryFailed) return "查询失败（请求超时或网络不可达）"
   if (!e.version && !e.build) return "未知（响应头无版本，且脚本功能未开启）"
   return [e.system, e.version, e.build ? `(${e.build})` : ""].filter((x) => x).join(" ")
 }
@@ -36,9 +36,7 @@ export function UnsupportedApiNotice({
         if (!cancelled) setEngine(info)
       })
       .catch(() => {
-        // 网络失败/超时不是「脚本功能未开启」：用空对象会误导用户去改 Surge 配置，
-        // 用哨兵值把两者区分开，文案各自如实说明
-        if (!cancelled) setEngine({ build: ENGINE_QUERY_FAILED })
+        if (!cancelled) setEngine({ queryFailed: true })
       })
     return () => {
       cancelled = true

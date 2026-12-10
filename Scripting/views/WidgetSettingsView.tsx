@@ -16,22 +16,23 @@ export function WidgetSettingsView() {
   const [settings, setSettings] = useState<WidgetSettings>(() => loadWidgetSettings())
   const [message, setMessage] = useState<string | null>(null)
 
-  const snapshot = loadWidgetSnapshot()
+  // 快照每次进入页面取一次即可；但设置改完要同步刷新，否则「最近取数」停留旧值
+  const [snapshot, setSnapshot] = useState(() => loadWidgetSnapshot())
 
   function update(partial: Partial<WidgetSettings>) {
     const next = saveWidgetSettings({ ...settings, ...partial })
     setSettings(next)
     // 立即让已经加到桌面的小组件按新设置重绘
     reloadWidgetsThrottled(true)
+    setSnapshot(loadWidgetSnapshot())
   }
 
   async function preview(family: Family) {
     try {
-      Widget.reloadTestWidgets()
       await Widget.preview({ family })
       setMessage(null)
     } catch (e) {
-      setMessage(`预览失败：${e}`)
+      setMessage(`预览失败：${e instanceof Error ? e.message : String(e)}`)
     }
   }
 
@@ -78,7 +79,7 @@ export function WidgetSettingsView() {
       </Section>
 
       <Section header={<Text>数据</Text>} footer={message ? <Text font={13}>{message}</Text> : undefined}>
-        <Button action={() => reloadWidgetsThrottled(true)}>
+        <Button action={() => { reloadWidgetsThrottled(true); setSnapshot(loadWidgetSnapshot()) }}>
           <ListRow icon="arrow.clockwise" tone="green" title="立即刷新小组件" titleColor="label" />
         </Button>
         <HStack>

@@ -36,6 +36,21 @@ import { cardBackground, connectionErrorHint, IS_GLASS, roundedShape, TONES, UI,
 
 const HTTP_API_DOC = "https://manual.nssurge.com/tools/http-api.html"
 
+/**
+ * 只覆盖「已定义的字段」。
+ * clearProbe() 会把 probeMeta 的字段显式设成 undefined，而普通对象展开会让这些
+ * undefined 覆盖掉 initial 里的真实值（deviceName / lastSeenAt 被抹成空）。
+ * 这里跳过 undefined，语义是「没测过就不动已有健康信息」。
+ */
+export function mergeDefined<T extends object>(base: T, patch: Partial<T>): T {
+  const out = { ...base }
+  for (const key of Object.keys(patch) as (keyof T)[]) {
+    const value = patch[key]
+    if (value !== undefined) out[key] = value as T[keyof T]
+  }
+  return out
+}
+
 function securityNote(protocol: "http" | "https", host: string): string {
   if (host.trim().toLowerCase().endsWith(".sgponte")) {
     return "Surge 官方远程管理指南未将 HTTP API 列为 Ponte 支持能力；本面板不保证 .sgponte 连接可用。"
@@ -106,14 +121,16 @@ export function InstanceEditor({
   const [pendingAction, setPendingAction] = useState<"delete" | "publicSave" | "publicTest" | null>(null)
 
   function draft(): SurgeInstance {
-    return {
-      ...initial,
-      ...probeMeta,
-      name: name.trim() || host.trim() || "未命名",
-      protocol,
-      host: host.trim(),
-      port: port.trim(),
-    }
+    return mergeDefined(
+      {
+        ...initial,
+        name: name.trim() || host.trim() || "未命名",
+        protocol,
+        host: host.trim(),
+        port: port.trim(),
+      },
+      probeMeta
+    )
   }
 
   function testingSavedConnection(): boolean {
@@ -216,7 +233,10 @@ export function InstanceEditor({
         addInstance(inst, key)
         await switchInstance(inst.id)
       } else {
-        updateInstance(inst.id, inst, key)
+        // 只有 Key 真的被改过才写回：编辑器会把 Key 读进输入框，
+        // 无条件传 key 等于把「没动过」也当成「改成当前值」，配合 
+        // setInstanceKey(id, "") 的删除语义，会把已存的 Key 清掉。
+        updateInstance(inst.id, inst, key === getInstanceKey(inst.id) ? undefined : key)
       }
       onDone?.()
     } catch (e) {

@@ -12,7 +12,7 @@ import {
   VStack,
 } from "scripting"
 import { getRules, surgeApiErrorMessage } from "../lib/surgeApi"
-import { needsSetup, useStoreSelector } from "../lib/store"
+import { getState, needsSetup, useStoreSelector } from "../lib/store"
 import { connectErrorText, type Tone } from "../lib/ui"
 import { BARE_ROW, EmptyState, LIST_STYLE, SearchField, Tag } from "../components/Kit"
 import { RoutingChips } from "../components/SegmentChips"
@@ -74,13 +74,25 @@ export function RulesView() {
   const [policyFilter, setPolicyFilter] = useState("__all__")
 
   async function load() {
-    if (needsSetup()) return
+    // 未配置实例时不能直接 return：那会让 rules 永远停在 null，页面停在「加载中」
+    if (needsSetup()) {
+      setRules([])
+      setPolicies([])
+      setError(null)
+      return
+    }
+    // 响应落地前校验连接未变：否则切实例后旧响应会盖掉新实例的规则
+    const cfg = config
+    const fresh = () => getState().config === cfg
     try {
-      const r = await getRules(config)
-      setRules(r.rules.map(parseRule))
-      setPolicies(r["available-policies"] ?? [])
+      const r = await getRules(cfg)
+      if (!fresh()) return
+      // 空响应体时 request() 返回 undefined，不能直接解引用
+      setRules((r?.rules ?? []).map(parseRule))
+      setPolicies(r?.["available-policies"] ?? [])
       setError(null)
     } catch (e) {
+      if (!fresh()) return
       setError(surgeApiErrorMessage(e))
     }
   }
@@ -118,7 +130,7 @@ export function RulesView() {
           <RoutingChips />
         </VStack>
       </Section>
-      {error ? (
+      {error && rules !== null ? (
         <Section>
           <Text font={14} foregroundStyle="systemRed">{connectErrorText(error, "加载失败")}</Text>
         </Section>
@@ -144,7 +156,11 @@ export function RulesView() {
       {/* 规则列表 */}
       {rules === null ? (
         <Section>
-          <EmptyState icon="hourglass" title="加载中…" />
+          {error ? (
+            <EmptyState icon="exclamationmark.triangle" title="加载失败" message={connectErrorText(error, "无法读取规则")} />
+          ) : (
+            <EmptyState icon="hourglass" title="加载中…" />
+          )}
         </Section>
       ) : (
         <Section

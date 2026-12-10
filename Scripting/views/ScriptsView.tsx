@@ -58,9 +58,19 @@ export function ScriptsView() {
   const [results, setResults] = useState<Record<string, string>>({})
 
   useEffect(() => {
+    let cancelled = false
+    setError(null)
     getScripts(config)
-      .then((r) => setScripts(r.scripts))
-      .catch((e) => setError(surgeApiErrorMessage(e)))
+      .then((r) => {
+        // 空响应体时 request() 返回 undefined，不能直接解引用
+        if (!cancelled) setScripts(r?.scripts ?? [])
+      })
+      .catch((e) => {
+        if (!cancelled) setError(surgeApiErrorMessage(e))
+      })
+    return () => {
+      cancelled = true
+    }
   }, [config])
 
   async function runCron(name: string) {
@@ -163,7 +173,7 @@ function ScriptEvaluateView() {
       const r = await evaluateScript(config, code, mockType, 5)
       setResult(typeof r === "string" ? r : JSON.stringify(r, null, 2) || "执行完成（无返回）")
     } catch (e) {
-      setResult(`失败：${e}`)
+      setResult(`失败：${surgeApiErrorMessage(e)}`)
     } finally {
       setBusy(false)
     }

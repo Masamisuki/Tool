@@ -45,6 +45,8 @@ export function InstanceList({
   onClose?: () => void
 }) {
   const credentialWarning = getCredentialWarning()
+  // loadInstanceState 在模块加载时就跑过一次，那之后启用 / 修复钥匙串时这里不会自动刷新。
+  // 订阅实例列表并在变化时重取，切实例/添加后提示能跟着消失。
   const { instances, activeId } = useStoreSelector((s) => ({
     instances: s.instances,
     activeId: s.activeId,
