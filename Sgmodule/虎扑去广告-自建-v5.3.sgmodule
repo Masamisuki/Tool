@@ -1,0 +1,31 @@
+#!name=虎扑去广告（自建 v5.3 测试）
+#!desc=测试版：明确复用 V1 文件里那条可选规则「.data.cards |= map(select(.code != \"multiIcon\"))」，整张移除我的页「我的应用」九宫格；同时继续删除 code=advertisement 卡片。注意：这会连同个性换肤、Ai工坊、草稿箱等九宫格工具一起隐藏，用于验证 V1 所称效果是否来自 multiIcon 规则。
+#!author=LHC
+#!category=去广告
+#!date=2026-12-10
+
+[Body Rewrite]
+# 开屏/插屏/批量广告位
+http-response-jq ^https?://goblin\.hupu\.com/.*/interfaceAd/getOther '.ads = [] | .ad_code = -41'
+
+# 激励免广告弹窗
+http-response-jq ^https?://goblin\.hupu\.com/.*/reward-free-ad/popup '.data.showPopup = false | .data.adpid = 0 | .data.hours = 0'
+
+# 推荐信息流广告位
+http-response-jq ^https?://bbs\.mobileapi\.hupu\.com/.*/bbsallapi/recommend/v2/getRecommendList '.result.ad_flow = [] | .result.ad_poster |= (.is_ad = 0) | .result.ad_inside_pop |= (.is_ad = 0)'
+
+# 帖子列表/专区广场/关注：保留 null 类型，避免 App 解码失败
+http-response-jq ^https?://bbs\.mobileapi\.hupu\.com/.*/topics/getTopicThreads '.data.ad_flow = null'
+
+# 话题页根级运营资源位
+http-response-jq ^https?://bbs\.mobileapi\.hupu\.com/.*/topics/[0-9]+(\?|$) 'del(.topicResources) | .operatingBanner = null'
+
+# 我的页：保留 V1 广告卡过滤，并启用 V1 文件中原本注释的 multiIcon 整卡过滤
+# 整个「我的应用」区会消失（包括工具入口）；这是本轮 A/B 测试目标
+http-response-jq ^https?://bbs\.mobileapi\.hupu\.com/.*/bbsallapi/lego/data '.data.cards |= map(select(.code != "advertisement" and .code != "multiIcon"))'
+
+# 同时移除「我的应用」动态数据源的游戏/专家/活动列表
+http-response-jq ^https?://fairy\.mobileapi\.hupu\.com/gallery/getmod2 '.data.game_mod.game_list = [] | .data.mang_mod.expert_list = [] | .data.zaowu_mod.play_list = []'
+
+[MITM]
+hostname = %APPEND% goblin.hupu.com, bbs.mobileapi.hupu.com, fairy.mobileapi.hupu.com
