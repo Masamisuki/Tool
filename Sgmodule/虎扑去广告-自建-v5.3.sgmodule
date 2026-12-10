@@ -1,4 +1,4 @@
-#!name=虎扑去广告（自建 v5.3 测试）
+#!name=虎扑去广告
 #!desc=测试版：明确复用 V1 文件里那条可选规则「.data.cards |= map(select(.code != \"multiIcon\"))」，整张移除我的页「我的应用」九宫格；同时继续删除 code=advertisement 卡片。注意：这会连同个性换肤、Ai工坊、草稿箱等九宫格工具一起隐藏，用于验证 V1 所称效果是否来自 multiIcon 规则。
 #!author=LHC
 #!category=去广告
