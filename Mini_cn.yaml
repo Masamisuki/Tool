@@ -36,18 +36,10 @@ proxies:
 
   - name: "🇭🇰HKCloudX-MiniV6"
     type: ss
-    server: "2602:f506:81::6440:30d"
-    port: 28641
+    server: "2a14:7586:6109:1::33d"
+    port: 8388
     cipher: 2022-blake3-aes-128-gcm
-    password: "QsuAVmzD9hcK7RngDbdEgQ=="
-    udp: true
-  
-  - name: "🇺🇸PPFlight-LIFT S"
-    type: ss
-    server: 68.164.13.252
-    port: 31027
-    cipher: 2022-blake3-aes-128-gcm
-    password: "hmpj+d/cxBZ/ddAzeDbZJg=="
+    password: "pj2IXWXlNPpxXAtXgeqAmA==:ykIgqD4vfxvrfmRRmx7iFA=="
     udp: true
 
 # 基础设置
