@@ -291,7 +291,7 @@ export function ChipBar<T extends string>({
               {it.icon ? (
                 <Image systemName={it.icon} font={12} foregroundStyle={on ? "white" : "secondaryLabel"} />
               ) : null}
-              <Text font={14} fontWeight="semibold" foregroundStyle={on ? "white" : "label"}>
+              <Text font={14} fontWeight="semibold" foregroundStyle={on ? "white" : "label"} lineLimit={1} fixedSize={{ horizontal: true, vertical: false }}>
                 {it.title}
               </Text>
               {it.count != null ? (
