@@ -1,36 +1,40 @@
 // 仅当前可见 Tab 按面板间隔自动刷新
 // 用选择器订阅：speedHistory 每秒 patch，不能让挂了本 Hook 的长列表页每秒重渲染
-import { useEffect } from "scripting"
-import { needsSetup, useStoreSelector, type TabId } from "./store"
+import { useEffect, useRef } from "scripting"
+import { getState, needsSetup, useStoreSelector, type TabId } from "./store"
 
 export function useTabAutoRefresh(tab: TabId, load: () => void | Promise<void>) {
-  const { visibleTab, autoRefresh, intervalSec, config } = useStoreSelector((s) => ({
-    visibleTab: s.visibleTab,
+  const { visible, autoRefresh, intervalSec, config } = useStoreSelector((s) => ({
+    visible: s.panelVisible && s.visibleTab === tab,
     autoRefresh: s.prefs.autoRefresh,
     intervalSec: s.prefs.intervalSec,
     config: s.config,
   }))
-  useEffect(() => {
-    if (visibleTab !== tab) return
-    if (needsSetup()) return
-    // 上一轮还没回来就不再叠加：慢响应（默认 30s 超时）时避免请求堆积
-    let inFlight = false
-    const run = async () => {
-      if (inFlight || needsSetup()) return
-      inFlight = true
-      try {
-        await load()
-      } catch {
-        // 失败交给页面自己展示状态，这里只保证计数复位
-      } finally {
-        inFlight = false
-      }
+  function canLoad() {
+    const s = getState()
+    return s.panelVisible && s.visibleTab === tab && s.config === config && !needsSetup()
+  }
+  // 两个 effect 共享单飞标记，切实例时不阻塞新配置。
+  const loading = useRef<typeof config | null>(null)
+  const run = async () => {
+    if (loading.current === config || !canLoad()) return
+    loading.current = config
+    try {
+      await load()
+    } catch {
+      // 失败交给页面自己展示状态
+    } finally {
+      if (loading.current === config) loading.current = null
     }
-    void run()
-    if (!autoRefresh) return
+  }
+  useEffect(() => {
+    if (visible) void run()
+  }, [visible, tab, config])
+  useEffect(() => {
+    if (!visible || !autoRefresh || !canLoad()) return
     const id = setInterval(() => {
-      void run()
+      if (getState().prefs.autoRefresh) void run()
     }, intervalSec * 1000)
     return () => clearInterval(id)
-  }, [visibleTab, autoRefresh, intervalSec, config])
+  }, [visible, tab, autoRefresh, intervalSec, config])
 }

@@ -87,6 +87,7 @@ export function DashboardView() {
     samples: s.samples,
     metricsAvailable: s.metricsAvailable,
     history: s.history,
+    panelVisible: s.panelVisible,
     visibleTab: s.visibleTab,
     config: s.config,
     prefs: s.prefs,
@@ -193,7 +194,7 @@ export function DashboardView() {
     setLocalAddrs({})
   }, [state.config])
 
-  const dashboardVisible = state.visibleTab === "dashboard"
+  const dashboardVisible = state.panelVisible && state.visibleTab === "dashboard"
 
   useEffect(() => {
     if (setup) {
@@ -203,19 +204,18 @@ export function DashboardView() {
       setLocalAddrs({})
       return
     }
-    if (!dashboardVisible) return
-    let cancelled = false
-    const cfg = state.config
-    loadSlowData(cfg)
-    const id = setInterval(() => {
-      if (cancelled) return
-      loadSlowData(cfg)
-    }, SLOW_REFRESH_MS)
-    return () => {
-      cancelled = true
-      clearInterval(id)
-    }
+    const s = getState()
+    if (dashboardVisible && s.panelVisible && s.visibleTab === "dashboard") loadSlowData(state.config)
   }, [state.config, setup, dashboardVisible])
+
+  useEffect(() => {
+    if (setup || !dashboardVisible || !state.prefs.autoRefresh) return
+    const id = setInterval(() => {
+      const s = getState()
+      if (s.panelVisible && s.visibleTab === "dashboard" && s.prefs.autoRefresh) loadSlowData(state.config)
+    }, SLOW_REFRESH_MS)
+    return () => clearInterval(id)
+  }, [state.config, setup, dashboardVisible, state.prefs.autoRefresh])
 
   async function toggleFeature(k: FeatureKey, v: boolean) {
     const cfg = state.config

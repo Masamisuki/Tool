@@ -161,11 +161,17 @@ async function request<T>(
   }
 }
 
+import { sharedRead, forgetReads, METRICS_RETRY_MS, TEMPORARY_RETRY_MS } from "./refresh"
+
+const sharedPaths = new Set(["/v1/traffic", "/v1/dns", "/v1/requests/active", "/v1/requests/recent", "/v1/events"])
+
 function get<T>(c: SurgeConfig, path: string): Promise<T> {
+  if (sharedPaths.has(path)) return sharedRead(c, path, () => request<T>(c, "GET", path), 250)
   return request<T>(c, "GET", path)
 }
 function post<T>(c: SurgeConfig, path: string, body?: unknown, timeoutSec?: number): Promise<T> {
-  return request<T>(c, "POST", path, body, timeoutSec)
+  forgetReads(c)
+  return request<T>(c, "POST", path, body, timeoutSec).finally(() => forgetReads(c))
 }
 
 // ---------- Metrics ----------
@@ -184,9 +190,10 @@ export async function fetchMetrics(c: SurgeConfig): Promise<MetricSample[] | nul
   if (res.status === 404 || res.status === 405 || res.status === 501) return null
   if (!res.ok) throw httpStatusError(res.status)
   const text = (await res.text()).trim()
-  if (!text || text.startsWith("{") || text.startsWith("[")) return null
+  if (!text || text.startsWith("{") || text.startsWith("[")) throw new SurgeApiError("protocol", "Metrics 格式不正确")
   const samples = parsePrometheus(text)
-  return samples.length > 0 ? samples : null
+  if (!samples.length) throw new SurgeApiError("protocol", "Metrics 暂无有效指标")
+  return samples
 }
 
 // ---------- 类型 ----------
@@ -876,6 +883,13 @@ async function fallbackOverviewSamples(
         return null as number | null
       }),
   ])
+  if (traffic && active === null && dns === null) {
+    // 仅有旧流量不能证明本次概览可用。重新取流量，失败则由 store 退避。
+    const fresh = await getTraffic(c)
+    if (!fresh) throw new SurgeApiError("protocol", "暂无有效流量数据")
+    const uptime = uptimeSecondsFromStartTime(fresh.startTime)
+    return uptime === null ? [] : [{ name: "surge_uptime_seconds", labels: {}, value: uptime }]
+  }
   if (active !== null) samples.push({ name: "surge_active_requests", labels: {}, value: active })
   if (dns !== null) samples.push({ name: "surge_dns_cache_entries", labels: {}, value: dns })
   return samples
@@ -883,13 +897,20 @@ async function fallbackOverviewSamples(
 
 export async function fetchOverviewSamples(
   c: SurgeConfig,
-  opts?: { skipMetrics?: boolean; traffic?: TrafficSnapshot | null }
-): Promise<{ samples: MetricSample[]; fromMetrics: boolean }> {
-  if (!opts?.skipMetrics) {
-    const metrics = await fetchMetrics(c)
-    if (metrics) return { samples: metrics, fromMetrics: true }
+  opts?: { retryAt?: number; traffic?: TrafficSnapshot | null }
+): Promise<{ samples: MetricSample[]; fromMetrics: boolean; retryAt: number }> {
+  let retryAt = opts?.retryAt ?? 0
+  if (Date.now() >= retryAt) {
+    try {
+      const metrics = await sharedRead(c, "/v1/metrics", () => fetchMetrics(c))
+      if (metrics) return { samples: metrics, fromMetrics: true, retryAt: 0 }
+      retryAt = Date.now() + METRICS_RETRY_MS
+    } catch (error) {
+      if (surgeApiErrorKind(error) === "auth") throw error
+      retryAt = Date.now() + TEMPORARY_RETRY_MS
+    }
   }
-  return { samples: await fallbackOverviewSamples(c, opts?.traffic), fromMetrics: false }
+  return { samples: await fallbackOverviewSamples(c, opts?.traffic), fromMetrics: false, retryAt }
 }
 
 // ---------- 配置 / 引擎 ----------

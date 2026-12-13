@@ -1,5 +1,6 @@
 // Surge Panel 主界面（index.tsx 全屏运行与 home_screen_default_ui.tsx 首页 Tab 共用）
 import {
+  AppEvents,
   Button,
   HStack,
   Image,
@@ -16,7 +17,7 @@ import {
   useObservable,
   VStack,
 } from "scripting"
-import { acquirePolling, releasePolling, registerTabJump, setVisibleTab, TAB_ORDER, type TabId } from "./lib/store"
+import { acquirePolling, releasePolling, registerTabJump, setForeground, setVisibleTab, TAB_ORDER, type TabId } from "./lib/store"
 import { TONES } from "./lib/ui"
 import { useMarkdownReleaseNotesSheet } from "./components/ReleaseNotesSheet"
 import { ConnectionPill } from "./components/ConnectionStatus"
@@ -59,11 +60,24 @@ export function SurgePanelApp() {
   })
 
   useEffect(() => {
-    // 首页 Tab 环境下由 home_screen_default_ui.tsx 按 Tab 显隐启停轮询，
-    // 这里再用一个 owner 会造成「一个 stop 把另一个的定时器也掐掉」
+    const onPhase = (phase: string) => setForeground(phase === "active")
+    AppEvents.scenePhase.addListener(onPhase)
+    return () => AppEvents.scenePhase.removeListener(onPhase)
+  }, [])
+
+  useEffect(() => {
+    // 首页由 home-tab 持有；全屏最小化不一定改变 App 的 scenePhase。
     if (isHome) return
-    void acquirePolling("app")
-    return () => releasePolling("app")
+    const acquire = () => { void acquirePolling("app") }
+    const release = () => releasePolling("app")
+    const offMinimize = Script.onMinimize(release)
+    const offResume = Script.onResume(acquire)
+    if (!Script.isMinimized()) acquire()
+    return () => {
+      offMinimize()
+      offResume()
+      release()
+    }
   }, [isHome])
 
   useEffect(() => registerTabJump((tab) => selection.setValue(TAB_ORDER.indexOf(tab))), [])

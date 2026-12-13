@@ -1,12 +1,11 @@
 // Surge Panel 首页 Tab UI（Scripting App 首页承载，Settings 里开启 Show Home Tab 后选择本脚本）
 // 与 index.tsx 的区别：组件被直接挂载到 Tab，不 present、不 exit，实例常驻。
 import { Script, useEffect } from "scripting"
-import { acquirePolling, initStore, refreshNow, releasePolling } from "./lib/store"
+import { acquirePolling, initStore, releasePolling } from "./lib/store"
 import { SurgePanelApp } from "./app"
 
 // 顶层代码只在 Tab 首次构建时执行一次
 initStore()
-void refreshNow().catch(() => {})
 
 export default function HomeScreenView() {
   useEffect(() => {
@@ -15,7 +14,6 @@ export default function HomeScreenView() {
     void acquirePolling("home-tab")
     const off = Script.onHomeTabEvent((event) => {
       if (event === "selected") {
-        void refreshNow().catch(() => {})
         void acquirePolling("home-tab")
       } else if (event === "deselected") {
         releasePolling("home-tab")

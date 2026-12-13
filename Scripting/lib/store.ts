@@ -1,4 +1,5 @@
 // 当前实例的指标、流量、轮询；实例列表见 instances.ts
+import { cadence, forgetReads } from "./refresh"
 import { useEffect, useRef, useState } from "scripting"
 import {
   fetchOverviewSamples,
@@ -81,6 +82,7 @@ export type StoreState = {
   routingSegment: RoutingSegment
   activitySegment: ActivitySegment
   connectionsMode: ConnectionsMode
+  panelVisible: boolean
   visibleTab: TabId
 }
 
@@ -167,6 +169,7 @@ let state: StoreState = {
   routingSegment: "groups",
   activitySegment: "traffic",
   connectionsMode: "active",
+  panelVisible: false,
   visibleTab: "dashboard",
 }
 
@@ -201,7 +204,16 @@ function backoffDelay(streak: number, baseMs: number, maxMs: number): number {
   return Math.min(maxMs, baseMs * Math.pow(2, Math.min(streak, 10)))
 }
 
+let foreground = true
+let metricsRetryAt = 0
+let overviewTask: Promise<boolean> | null = null
+function intervals() {
+  return cadence(state.visibleTab, state.activitySegment, state.prefs.intervalSec)
+}
+
 function invalidateConnection() {
+  forgetReads(state.config)
+  overviewTask = null
   connectionGeneration++
   trafficInFlight = false
   // 换了连接（实例/端点/Key）后，上一条连接上报的错误不该继续粘住新连接：
@@ -234,7 +246,12 @@ function emit() {
 }
 
 function patch(partial: Partial<StoreState>) {
+  const previous = state
   state = { ...state, ...partial }
+  if (started && (previous.visibleTab !== state.visibleTab ||
+      (state.visibleTab === "activity" && previous.activitySegment !== state.activitySegment))) {
+    restartPolling()
+  }
   emit()
   // 小组件：状态变化后把精简快照写入 Storage（内部节流，不影响轮询）
   try {
@@ -246,6 +263,7 @@ function patch(partial: Partial<StoreState>) {
 
 function applyActive(instances: SurgeInstance[], activeId: string, extra?: Partial<StoreState>) {
   invalidateConnection()
+  metricsRetryAt = 0
   authSuspended = false
   if (instances.length === 0) {
     persistInstanceState([], "")
@@ -570,7 +588,7 @@ async function tickTraffic(): Promise<{ elapsed: number; ok: boolean } | undefin
         : traffic.connector
     const { inSpeed, outSpeed } = aggregateCurrentSpeeds(source ?? {})
     const now = Date.now()
-    const nextHistory = state.speedHistory.slice()
+    const nextHistory = state.speedHistory.filter(p => p.t > now - 60_000)
     nextHistory.push({ t: now, inSpeed, outSpeed })
     while (nextHistory.length > SPEED_HISTORY_SIZE) nextHistory.shift()
     const recovered: Partial<StoreState> = {
@@ -629,26 +647,36 @@ function armTraffic(delay: number) {
     // 成功：扣掉本轮耗时，维持 1s 节奏；失败：1s → 2 → 4 → 8 → 16 → 30s 指数退避
     const next =
       r && !r.ok
-        ? backoffDelay(trafficFailStreak, SPEED_REFRESH_MS, TRAFFIC_BACKOFF_MAX_MS)
-        : Math.max(0, SPEED_REFRESH_MS - (r?.elapsed ?? 0))
+        ? backoffDelay(trafficFailStreak, intervals().traffic, TRAFFIC_BACKOFF_MAX_MS)
+        : Math.max(0, intervals().traffic - (r?.elapsed ?? 0))
     armTraffic(next)
   }, delay)
 }
 
-async function tick(): Promise<boolean> {
+function tick(): Promise<boolean> {
+  if (overviewTask) return overviewTask
+  const task = sampleOverview().finally(() => {
+    if (overviewTask === task) overviewTask = null
+  })
+  overviewTask = task
+  return task
+}
+
+async function sampleOverview(): Promise<boolean> {
   if (needsSetup() || authSuspended) return false
   const generation = connectionGeneration
   const epoch = historyEpoch
-  const { config, activeId, metricsAvailable, traffic } = state
+  const { config, activeId, traffic } = state
   const now = Date.now()
   let ok = false
   try {
-    const { samples, fromMetrics } = await fetchOverviewSamples(config, {
-      skipMetrics: metricsAvailable === false,
+    const { samples, fromMetrics, retryAt } = await fetchOverviewSamples(config, {
+      retryAt: metricsRetryAt,
       traffic,
     })
     if (!connectionIsCurrent(generation, activeId)) return false
     if (epoch !== historyEpoch) return false
+    metricsRetryAt = retryAt
     const { history, prefs, speeds } = state
     const mem = fromMetrics ? gaugeValue(samples, "surge_memory_bytes") : null
     // 速率曲线不依赖 /metrics：没有该端点时也要继续画点，缺内存值就沿用上一个采样点
@@ -727,7 +755,7 @@ function scheduleNext() {
       !connectionIsCurrent(generation, activeId)
     ) return
     scheduleNext()
-  }, backoffDelay(overviewFailStreak, state.prefs.intervalSec * 1000, OVERVIEW_BACKOFF_MAX_MS))
+  }, backoffDelay(overviewFailStreak, intervals().overview, OVERVIEW_BACKOFF_MAX_MS))
 }
 
 function clearTimers() {
@@ -747,11 +775,11 @@ function restartPolling() {
   schedulerGeneration++
   clearTimers()
   scheduleNext()
-  armTraffic(SPEED_REFRESH_MS)
+  armTraffic(backoffDelay(trafficFailStreak, intervals().traffic, TRAFFIC_BACKOFF_MAX_MS))
 }
 
 export async function startPolling() {
-  if (needsSetup()) return
+  if (!state.panelVisible || needsSetup()) return
   if (started) {
     // 已经在跑：可能只是重复调用，也可能是鉴权失败或异常把定时器弄丢了（started 仍为 true）
     // ——补齐排程，别让面板永久停摆到用户手动下拉刷新
@@ -773,22 +801,37 @@ export async function startPolling() {
     !connectionIsCurrent(generation, activeId)
   ) return
   scheduleNext()
-  armTraffic(SPEED_REFRESH_MS)
+  armTraffic(backoffDelay(trafficFailStreak, intervals().traffic, TRAFFIC_BACKOFF_MAX_MS))
 }
 
 /**
  * 按 owner 申请轮询：面板弹窗（app.tsx）和首页 Tab（home_screen_default_ui.tsx）都会要轮询，
  * 用引用计数避免一方 stop 把另一方的定时器也掐掉。
  */
+export function setForeground(active: boolean) {
+  if (foreground === active) return
+  foreground = active
+  const visible = active && pollingOwners.size > 0
+  if (visible === state.panelVisible) return
+  patch({ panelVisible: visible })
+  if (visible) void startPolling()
+  else stopPolling()
+}
+
 export async function acquirePolling(owner: string) {
   pollingOwners.add(owner)
+  if (!foreground || state.panelVisible) return
+  patch({ panelVisible: true })
   await startPolling()
 }
 
 /** 释放 owner；没有任何 owner 时才真正停止轮询 */
 export function releasePolling(owner: string) {
   pollingOwners.delete(owner)
-  if (pollingOwners.size === 0) stopPolling()
+  if (pollingOwners.size === 0 && state.panelVisible) {
+    patch({ panelVisible: false })
+    stopPolling()
+  }
 }
 
 export function stopPolling() {
@@ -816,6 +859,7 @@ export async function refreshNow() {
   authSuspended = false
   trafficFailStreak = 0
   overviewFailStreak = 0
+  metricsRetryAt = 0
   if (state.metricsAvailable === false) patch({ metricsAvailable: null })
   await Promise.all([tick(), tickTraffic()])
   if (

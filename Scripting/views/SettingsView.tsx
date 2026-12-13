@@ -347,7 +347,7 @@ export function SettingsView() {
 
       <Section
         header={<Text>面板</Text>}
-        footer={<Text font={13}>刷新间隔用于内存趋势与引擎指标；实时速率固定 1 秒采样（/v1/traffic）。仪表盘点按地址也可隐藏本机 IP，方便截图。</Text>}
+        footer={<Text font={13}>仪表盘和流量页每秒采样速率，其他页面每 3 至 10 秒采样。仪表盘概览使用所选间隔，其他页面的概览每 10 至 30 秒刷新。历史时长为按所选间隔估算的最短时长。</Text>}
       >
         <Toggle value={prefs.autoRefresh} onChanged={(v: boolean) => savePrefs({ ...prefs, autoRefresh: v })}>
           <ListRow icon="arrow.clockwise" tone="green" title="自动刷新" />

@@ -11,6 +11,7 @@ import {
   Spacer,
   Text,
   useEffect,
+  useRef,
   useState,
   VStack,
 } from "scripting"
@@ -236,21 +237,28 @@ function RequestDetailView({
   active?: boolean
   onKilled?: () => void
 }) {
-  const config = useStoreSelector((s) => s.config)
+  const { config, visible, autoRefresh } = useStoreSelector((s) => ({
+    config: s.config,
+    visible: s.panelVisible && s.visibleTab === "activity" && s.activitySegment === "connections",
+    autoRefresh: s.prefs.autoRefresh,
+  }))
   const [showKill, setShowKill] = useState(false)
   const [killMsg, setKillMsg] = useState<string | null>(null)
   // 活动连接详情跟随刷新，不再是进入时的静态快照；从活动列表消失即视为已结束
   const [live, setLive] = useState<SurgeRequest>(r)
   const [ended, setEnded] = useState(false)
 
+  const refreshDetail = useRef<(() => void) | null>(null)
   useEffect(() => {
-    if (!active) return
+    if (!active || !visible || ended) return
     // in-flight 守卫：接口慢（默认 30s 超时）时 2s 一次的 setInterval 会把请求层层叠起来，
     // 既浪费流量又会让每秒钟都有旧响应回写覆盖新数据
     let inFlight = false
     let cancelled = false
     const tick = () => {
-      if (inFlight || cancelled) return
+      const s = getState()
+      if (inFlight || cancelled || s.config !== config || !s.panelVisible ||
+          s.visibleTab !== "activity" || s.activitySegment !== "connections") return
       inFlight = true
       getActiveRequests(config)
         .then((res) => {
@@ -264,13 +272,21 @@ function RequestDetailView({
           inFlight = false
         })
     }
+    refreshDetail.current = tick
     tick()
-    const id = setInterval(tick, DETAIL_REFRESH_MS)
     return () => {
       cancelled = true
-      clearInterval(id)
+      refreshDetail.current = null
     }
-  }, [config, r.id, active])
+  }, [config, r.id, active, visible, ended])
+
+  useEffect(() => {
+    if (!active || !visible || ended || !autoRefresh) return
+    const id = setInterval(() => {
+      if (getState().prefs.autoRefresh) refreshDetail.current?.()
+    }, DETAIL_REFRESH_MS)
+    return () => clearInterval(id)
+  }, [active, visible, ended, autoRefresh, config, r.id])
 
   const cur = active ? live : r
   const ongoing = Boolean(active) && !cur.completed && !ended
