@@ -1,5 +1,6 @@
 // 小组件数据桥：面板运行时把精简后的状态写入 Storage，widget.tsx 只读缓存渲染。
 // 注意：这里不引入 lib/ui.ts（它模块加载即读 Device.systemVersion），以保证小组件扩展内可安全加载。
+import { loadInstanceState } from "./instances"
 import { Widget } from "scripting"
 import { buildInfo, displayHostPort, formatBuildLabel, gaugeValue, type MetricSample } from "./metrics"
 import type { TrafficSnapshot } from "./surgeApi"
@@ -67,6 +68,7 @@ export type WidgetIface = {
 }
 
 export type WidgetSnapshot = {
+  source: string
   v: number
   /** 写入时间 */
   ts: number
@@ -100,6 +102,7 @@ export type WidgetSnapshot = {
 }
 
 export const EMPTY_WIDGET_SNAPSHOT: WidgetSnapshot = {
+  source: "",
   v: 1,
   ts: 0,
   dataAt: 0,
@@ -147,11 +150,25 @@ function ifacesOf(raw: unknown): WidgetIface[] {
   return out.slice(0, 4)
 }
 
-export function loadWidgetSnapshot(): WidgetSnapshot {
+type Target = { protocol?: string; host: string; port: string }
+
+export function sourceOf(id: string, cfg: Target): string {
+  return id ? JSON.stringify([id, cfg.protocol, cfg.host, cfg.port]) : ""
+}
+
+export function currentSource(): string {
+  const { instances, activeId } = loadInstanceState()
+  const active = instances.find(i => i.id === activeId) ?? instances[0]
+  return active ? sourceOf(active.id, active) : ""
+}
+
+export function loadWidgetSnapshot(source = currentSource()): WidgetSnapshot {
   const raw = (Storage.get(WIDGET_CACHE_KEY) as Partial<WidgetSnapshot> | null) ?? {}
   const d = EMPTY_WIDGET_SNAPSHOT
+  if (!source || raw.source !== source) return d
   return {
     v: 1,
+    source,
     ts: num(raw.ts),
     dataAt: num(raw.dataAt),
     instance: String(raw.instance ?? d.instance),
@@ -182,7 +199,7 @@ export function loadWidgetSnapshot(): WidgetSnapshot {
 export type WidgetSourceState = {
   instances: { id: string; name: string }[]
   activeId: string
-  config: { host: string; port: string }
+  config: Target
   prefs: { hideAddresses: boolean }
   samples: MetricSample[] | null
   traffic: TrafficSnapshot | null
@@ -256,6 +273,7 @@ export function buildWidgetSnapshot(src: WidgetSourceState): WidgetSnapshot {
   const error = src.error ? String(src.error) : ""
   return {
     v: 1,
+    source: sourceOf(src.activeId, src.config),
     ts: Date.now(),
     dataAt: num(src.updatedAt),
     instance: (active?.name ?? "").trim() || (src.activeId ? "Surge" : "未选择实例"),
@@ -285,6 +303,7 @@ export function buildWidgetSnapshot(src: WidgetSourceState): WidgetSnapshot {
 // ---------- 写出 ----------
 
 let lastWriteAt = 0
+let lastSource = ""
 let lastConnected: boolean | null = null
 let lastReloadAt = 0
 // 上次刷新的失败截止时间（到点自动重试，不再永久停用）
@@ -308,7 +327,7 @@ function previousSnapshot(): WidgetSnapshot {
  * 只有「本轮缺失且上轮有值」才沿用，真实变成 0 仍然会显示 0。
  */
 export function carryGauges(next: WidgetSnapshot, prev: WidgetSnapshot | null): WidgetSnapshot {
-  if (!prev) return next
+  if (!prev || !next.source || next.source !== prev.source) return next
   const keep = (value: number, before: number): number => (value < 0 && before >= 0 ? before : value)
   const out: WidgetSnapshot = {
     ...next,
@@ -330,9 +349,16 @@ export function publishWidgetSnapshot(src: WidgetSourceState, force = false) {
   // buildWidgetSnapshot 里保持一致，只读两个字段，够便宜。
   const connected = !!src.updatedAt && !src.error
   // 首次写入不算「状态翻转」，否则每次冷启动都会白刷一次桌面小组件
-  const flipped = lastConnected !== null && connected !== lastConnected
+  const source = sourceOf(src.activeId, src.config)
+  const flipped = lastConnected !== null && (connected !== lastConnected || lastSource !== source)
   if (!force && !flipped && now - lastWriteAt < CACHE_WRITE_INTERVAL_MS) return
 
+  if (!src.activeId || !src.updatedAt) {
+    lastSource = source
+    lastConnected = false
+    if (force || flipped) reloadWidgetsThrottled(true)
+    return
+  }
   let snap: WidgetSnapshot
   try {
     snap = carryGauges(buildWidgetSnapshot(src), previousSnapshot())
@@ -343,6 +369,7 @@ export function publishWidgetSnapshot(src: WidgetSourceState, force = false) {
     Storage.set(WIDGET_CACHE_KEY, snap)
     lastSnapshot = snap
     lastWriteAt = now
+    lastSource = source
     lastConnected = snap.connected
   } catch {
     return

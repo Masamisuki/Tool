@@ -16,6 +16,8 @@ import {
   WIDGET_CACHE_KEY,
   buildWidgetSnapshot,
   carryGauges,
+  currentSource,
+  sourceOf,
   loadWidgetSnapshot,
   type WidgetSnapshot,
 } from "./widgetCache"
@@ -117,14 +119,16 @@ export async function fetchLiveSnapshot(): Promise<LiveSnapshotResult> {
     }
     const samples = await samplesPromise
 
-    const prev = loadWidgetSnapshot()
+    const source = sourceOf(active.id, active)
+    if (source !== currentSource()) return { snapshot: null, error: "实例已变更，请刷新" }
+    const prev = loadWidgetSnapshot(source)
     const speeds = aggregateSpeeds(traffic)
     const now = Date.now()
     const snapshot = carryGauges(
       buildWidgetSnapshot({
         instances: instances.map((item) => ({ id: item.id, name: item.name })),
         activeId: active.id,
-        config: { host: active.host, port: active.port },
+        config: active,
         prefs: { hideAddresses: readHideAddresses() },
         samples,
         traffic,

@@ -1,7 +1,7 @@
 // Surge Panel 小组件：优先自己取数（小组件进程内直接请求 Surge HTTP API），
 // 取数失败才回退 lib/widgetCache.ts 里的缓存快照；并用 after 策略预约下一次刷新。
 import { Image, Script, Text, VStack, Widget } from "scripting"
-import { loadWidgetSettings, loadWidgetSnapshot, type WidgetSettings, type WidgetSnapshot } from "./lib/widgetCache"
+import { EMPTY_WIDGET_SNAPSHOT, loadWidgetSettings, loadWidgetSnapshot, type WidgetSettings, type WidgetSnapshot } from "./lib/widgetCache"
 import { fetchLiveSnapshot } from "./lib/widgetLive"
 import { formatBytes } from "./widget/format"
 import { EmptyState } from "./widget/primitives"
@@ -19,11 +19,11 @@ const FRESH_WINDOW_MS = REFRESH_MS + 7 * 60_000
  */
 const OPEN_URL = `scripting:///run/${encodeURIComponent(Script.name)}`
 
-function propsOf(snapshot: WidgetSnapshot, settings: WidgetSettings): WidgetViewProps {
-  const fresh = snapshot.ts > 0 && Date.now() - snapshot.ts < FRESH_WINDOW_MS
-  const live = fresh && snapshot.connected
+function propsOf(snapshot: WidgetSnapshot, settings: WidgetSettings, fetched: boolean): WidgetViewProps {
+  const fresh = snapshot.dataAt > 0 && Date.now() - snapshot.dataAt < FRESH_WINDOW_MS
+  const live = fetched && fresh && snapshot.connected && !snapshot.error
   return {
-    snapshot: snapshot.ts > 0 ? snapshot : null,
+    snapshot: snapshot.dataAt > 0 ? snapshot : null,
     live,
     errorText: live ? "" : snapshot.error,
     settings,
@@ -36,7 +36,7 @@ function AccessoryInline({ props, url }: { props: WidgetViewProps; url: string }
   const { snapshot, live } = props
   // 数据可能来自缓存：用 ≥ 前缀而不是「离线」，避免把「旧但有效」误报成断连
   const prefix = live ? "" : "≥ "
-  if (!snapshot) return <Text widgetURL={url}>Surge 待配置</Text>
+  if (!snapshot) return <Text widgetURL={url}>{props.errorText || "Surge 待配置"}</Text>
   if (!snapshot.connected) return <Text widgetURL={url}>{`${prefix}Surge 离线`}</Text>
   return <Text widgetURL={url}>{`${prefix}Surge ↓ ${formatBytes(snapshot.inSpeed, 0)}/s`}</Text>
 }
@@ -74,9 +74,9 @@ function AccessoryRectangular({ props, url }: { props: WidgetViewProps; url: str
   )
 }
 
-function WidgetView({ snapshot, settings }: { snapshot: WidgetSnapshot; settings: WidgetSettings }) {
+function WidgetView({ snapshot, settings, fetched }: { snapshot: WidgetSnapshot; settings: WidgetSettings; fetched: boolean }) {
   const family = String(Widget.family || "systemMedium").toLowerCase()
-  const props = propsOf(snapshot, settings)
+  const props = propsOf(snapshot, settings, fetched)
 
   if (family.includes("accessoryinline")) return <AccessoryInline props={props} url={OPEN_URL} />
   if (family.includes("accessorycircular")) return <AccessoryCircular props={props} url={OPEN_URL} />
@@ -91,7 +91,7 @@ function WidgetView({ snapshot, settings }: { snapshot: WidgetSnapshot; settings
       >
         <EmptyState
           title="暂无数据"
-          detail={snapshot.ts > 0 ? "打开 Surge Panel 刷新一次数据" : "打开脚本填写 Surge HTTP API"}
+          detail={props.errorText || "打开脚本填写 Surge HTTP API"}
         />
       </VStack>
     )
@@ -113,19 +113,24 @@ function WidgetView({ snapshot, settings }: { snapshot: WidgetSnapshot; settings
  */
 async function run() {
   const settings = loadWidgetSettings()
-  const cached = loadWidgetSnapshot()
-  let snapshot: WidgetSnapshot = cached
+  let snapshot = EMPTY_WIDGET_SNAPSHOT
+  let fetched = false
   try {
     const live = await fetchLiveSnapshot()
-    // 取数成功：用新数据；失败但有原因：在旧数据上标注，让界面上能看出为什么没更新
-    if (live.snapshot) snapshot = live.snapshot
-    else if (live.error) snapshot = { ...cached, error: live.error }
-  } catch {}
+    if (live.snapshot) {
+      snapshot = live.snapshot
+      fetched = true
+    } else if (live.error) {
+      snapshot = { ...loadWidgetSnapshot(), error: live.error }
+    }
+  } catch {
+    snapshot = { ...EMPTY_WIDGET_SNAPSHOT, error: "读取组件数据失败" }
+  }
 
   try {
     // 用 after 策略预约下一次刷新（与原版 Surge Metrics 相同）。
     // 注意：iOS 只会按自己的预算「尽快」兑现，不能保证准点重跑扩展。
-    Widget.present(<WidgetView snapshot={snapshot} settings={settings} />, {
+    Widget.present(<WidgetView fetched={fetched} snapshot={snapshot} settings={settings} />, {
       reloadPolicy: {
         policy: "after",
         date: new Date(Date.now() + REFRESH_MS),

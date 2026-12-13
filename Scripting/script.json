@@ -9,7 +9,7 @@
   "contributors" : [
 
   ],
-  "version" : "3.2.1",
+  "version" : "3.2.2",
   "entry" : "index.tsx",
   "remoteResource" : {
     "url" : "https:\/\/github.com\/Masamisuki\/Tool\/tree\/main\/Scripting",

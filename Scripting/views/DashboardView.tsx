@@ -104,7 +104,10 @@ export function DashboardView() {
   const [showDiag, setShowDiag] = useState(false)
   const [showInst, setShowInst] = useState(false)
   const [events, setEvents] = useState<SurgeEvent[] | null>(null)
-  const [features, setFeatures] = useState<Record<FeatureKey, boolean> | null>(null)
+  const [features, setFeatures] = useState<Partial<Record<FeatureKey, boolean>> | null>(null)
+  const [featureError, setFeatureError] = useState("")
+  const pending = useRef(new Map<FeatureKey, SurgeConfig>())
+  const revision = useRef(0)
   const [fakeIpCount, setFakeIpCount] = useState<number | null>(null)
   const [localAddrs, setLocalAddrs] = useState<{ ipv4?: string; ipv6?: string }>({})
 
@@ -121,19 +124,18 @@ export function DashboardView() {
   const version = info?.version ?? inst.version
 
   // 单飞守卫：30s 定时器与下拉刷新会撞在一起，同一批「重」请求不该叠着发
-  const slowInFlight = useRef(false)
+  const slowInFlight = useRef<SurgeConfig | null>(null)
 
   // 慢数据：事件、功能开关、DNS（只为 Fake-IP 计数）、$network 本机地址。
   // 这些请求不轻（getDns 是整份缓存），不跟随 5 秒采样，只在仪表盘可见时每 30 秒拉一轮。
   // 响应落地前校验 config 未变，避免切实例后旧响应覆盖新实例数据。
   function loadSlowData(cfg: SurgeConfig) {
-    if (slowInFlight.current) return
-    slowInFlight.current = true
+    if (slowInFlight.current === cfg || getState().config !== cfg) return
+    slowInFlight.current = cfg
+    const startRevision = revision.current
+    const canReadFeatures = pending.current.size === 0
     const fresh = () => getState().config === cfg
-    const done = () => {
-      slowInFlight.current = false
-    }
-    getEvents(cfg)
+    const eventsTask = getEvents(cfg)
       .then((r) => {
         // 空响应体时 request() 返回 undefined，不能直接解引用
         if (fresh()) setEvents((r?.events ?? []).slice().reverse())
@@ -142,24 +144,22 @@ export function DashboardView() {
         if (fresh()) setEvents(null)
       })
     // 用 allSettled：任何一个开关请求失败不该把整块快捷开关变成空白
-    Promise.allSettled(
+    const featureTask = Promise.allSettled(
       (Object.keys(FEATURE_LABELS) as FeatureKey[]).map(async (k) => {
         const r = await getFeature(cfg, k)
         return [k, r.enabled] as const
       })
     )
       .then((settled) => {
-        if (!fresh()) return
+        if (!fresh() || !canReadFeatures || startRevision !== revision.current) return
         const pairs = settled
           .filter((s): s is PromiseFulfilledResult<readonly [FeatureKey, boolean]> => s.status === "fulfilled")
           .map((s) => s.value)
         // 一个都没拿到才算失败，部分成功就把已知状态先显示出来
-        setFeatures(pairs.length > 0 ? (Object.fromEntries(pairs) as Record<FeatureKey, boolean>) : null)
+        setFeatures(Object.fromEntries(pairs))
+        setFeatureError(pairs.length === settled.length ? "" : "部分开关状态未知，请刷新")
       })
-      .catch(() => {
-        if (fresh()) setFeatures(null)
-      })
-    getDns(cfg)
+    const dnsTask = getDns(cfg)
       .then((r) => {
         if (!fresh()) return
         const addrs = [
@@ -171,15 +171,27 @@ export function DashboardView() {
       .catch(() => {
         if (fresh()) setFakeIpCount(null)
       })
-      .finally(done)
-    evaluateScript(cfg, "$done($network)", "generic", 3)
+    const addressTask = evaluateScript(cfg, "$done($network)", "generic", 3)
       .then((raw) => {
         if (fresh()) setLocalAddrs(parsePrimaryAddresses(raw))
       })
       .catch(() => {
         if (fresh()) setLocalAddrs({})
       })
+    void Promise.allSettled([eventsTask, featureTask, dnsTask, addressTask]).then(() => {
+      if (slowInFlight.current === cfg) slowInFlight.current = null
+    })
   }
+
+  useEffect(() => {
+    pending.current.clear()
+    revision.current++
+    setFeatureError("")
+    setFeatures(null)
+    setEvents(null)
+    setFakeIpCount(null)
+    setLocalAddrs({})
+  }, [state.config])
 
   const dashboardVisible = state.visibleTab === "dashboard"
 
@@ -206,16 +218,29 @@ export function DashboardView() {
   }, [state.config, setup, dashboardVisible])
 
   async function toggleFeature(k: FeatureKey, v: boolean) {
-    setFeatures((f) => (f ? { ...f, [k]: v } : f))
+    const cfg = state.config
+    if (getState().config !== cfg || pending.current.has(k) || features?.[k] == null) return
+    pending.current.set(k, cfg)
+    revision.current++
+    const current = () => getState().config === cfg && pending.current.get(k) === cfg
+    const update = (value: boolean | undefined) => {
+      if (current()) setFeatures(f => ({ ...f, [k]: value }))
+    }
+    update(v)
     try {
-      await setFeature(state.config, k, v)
+      await setFeature(cfg, k, v)
     } catch {
+      if (!current()) return
       try {
-        const r = await getFeature(state.config, k)
-        setFeatures((f) => (f ? { ...f, [k]: r.enabled } : f))
+        const r = await getFeature(cfg, k)
+        update(r.enabled)
+        if (current()) setFeatureError(`${FEATURE_LABELS[k]} 操作失败，已重新读取状态`)
       } catch {
-        // 保持乐观值
+        update(undefined)
+        if (current()) setFeatureError(`${FEATURE_LABELS[k]} 状态未知，请刷新`)
       }
+    } finally {
+      if (pending.current.get(k) === cfg) pending.current.delete(k)
     }
   }
 
@@ -383,6 +408,7 @@ export function DashboardView() {
                     />
                   ))}
                 </HStack>
+                {featureError ? <Text font={12} foregroundStyle="secondaryLabel">{featureError}</Text> : null}
               </VStack>
             ) : null}
 
@@ -624,7 +650,7 @@ function FeatureTile({
   label: string
   icon: string
   tone: Tone
-  on: boolean
+  on: boolean | undefined
   onToggle: () => void
 }) {
   return (
@@ -635,12 +661,12 @@ function FeatureTile({
       background={cardBackground(UI.tileRadius, on ? TONES[tone].soft : UI.cardBg)}
       contentShape={roundedShape(UI.tileRadius)}
       onTapGesture={onToggle}
-      accessibilityLabel={`${label}：${on ? "已开启" : "已关闭"}`}
+      accessibilityLabel={`${label}：${on == null ? "未知" : on ? "已开启" : "已关闭"}`}
     >
-      <IconBadge icon={icon} tone={on ? tone : "gray"} size={34} filled={on} />
+      <IconBadge icon={icon} tone={on ? tone : "gray"} size={34} filled={!!on} />
       <Text font={13} fontWeight="semibold" lineLimit={1} minScaleFactor={0.7}>{label}</Text>
       <Text font={11} fontWeight="medium" foregroundStyle={on ? TONES[tone].fg : "tertiaryLabel"}>
-        {on ? "已开启" : "已关闭"}
+        {on == null ? "未知" : on ? "已开启" : "已关闭"}
       </Text>
     </VStack>
   )

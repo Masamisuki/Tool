@@ -4,7 +4,6 @@ import {
   fetchOverviewSamples,
   getRecentRequests,
   getTraffic,
-  latestEngineBuildLabel,
   surgeApiErrorKind,
   surgeApiErrorMessage,
   type SurgeConfig,
@@ -239,7 +238,7 @@ function patch(partial: Partial<StoreState>) {
   emit()
   // 小组件：状态变化后把精简快照写入 Storage（内部节流，不影响轮询）
   try {
-    publishWidgetSnapshot({ ...state, build: latestEngineBuildLabel() })
+    publishWidgetSnapshot(state)
   } catch {
     // 小组件缓存失败不影响面板本身
   }
@@ -389,7 +388,10 @@ export function savePrefs(prefs: Prefs) {
   }
 }
 
+let historyEpoch = 0
+
 export function clearHistory() {
+  historyEpoch++
   Storage.remove(historyKey(state.activeId))
   Storage.remove(memLongKey(state.activeId))
   patch({
@@ -426,9 +428,12 @@ export function updateInstance(id: string, patchInst: Partial<SurgeInstance>, ke
     (patchInst.port !== undefined && patchInst.port !== previous.port) ||
     (key !== undefined && key !== previousKey)
   if (id === state.activeId) {
-    const inst = findInstance(instances, id)!
-    if (connectionChanged) invalidateConnection()
-    patch(connectionChanged ? { instances, config: instanceToConfig(inst) } : { instances })
+    if (connectionChanged) {
+      applyActive(instances, id, {
+        history: state.history, memLong: state.memLong,
+        peakSpeeds: { inSpeed: 0, outSpeed: 0 },
+      })
+    } else patch({ instances })
     if (connectionChanged) {
       authSuspended = false
       void connectActive()
@@ -536,14 +541,13 @@ function aggregateCurrentSpeeds(entries: Record<string, TrafficEntry>): {
   return { inSpeed, outSpeed }
 }
 
-function connectionErrorState(error: unknown): Pick<StoreState, "error" | "errorKind" | "running" | "updatedAt"> {
+function connectionErrorState(error: unknown): Pick<StoreState, "error" | "errorKind" | "running"> {
   const kind = surgeApiErrorKind(error)
   if (kind === "auth") authSuspended = true
   return {
     error: surgeApiErrorMessage(error),
     errorKind: kind,
     running: state.traffic !== null,
-    updatedAt: Date.now(),
   }
 }
 
@@ -552,11 +556,13 @@ async function tickTraffic(): Promise<{ elapsed: number; ok: boolean } | undefin
   const generation = connectionGeneration
   const activeId = state.activeId
   const config = state.config
+  const epoch = historyEpoch
   trafficInFlight = true
   const t0 = Date.now()
   let ok = false
   try {
     const traffic = await getTraffic(config)
+    if (epoch !== historyEpoch) return
     if (!connectionIsCurrent(generation, activeId)) return
     const source =
       traffic.interface && Object.keys(traffic.interface).length > 0
@@ -632,7 +638,8 @@ function armTraffic(delay: number) {
 async function tick(): Promise<boolean> {
   if (needsSetup() || authSuspended) return false
   const generation = connectionGeneration
-  const { config, prefs, history, speeds, activeId, metricsAvailable, traffic } = state
+  const epoch = historyEpoch
+  const { config, activeId, metricsAvailable, traffic } = state
   const now = Date.now()
   let ok = false
   try {
@@ -641,6 +648,8 @@ async function tick(): Promise<boolean> {
       traffic,
     })
     if (!connectionIsCurrent(generation, activeId)) return false
+    if (epoch !== historyEpoch) return false
+    const { history, prefs, speeds } = state
     const mem = fromMetrics ? gaugeValue(samples, "surge_memory_bytes") : null
     // 速率曲线不依赖 /metrics：没有该端点时也要继续画点，缺内存值就沿用上一个采样点
     const lastMem = history.length > 0 ? history[history.length - 1].mem : 0
@@ -658,7 +667,7 @@ async function tick(): Promise<boolean> {
     }
     const next: Partial<StoreState> = {
       samples,
-      updatedAt: now,
+      updatedAt: Date.now(),
       running: true,
       history: newHistory,
       memLong: newMemLong,
@@ -790,7 +799,7 @@ export function stopPolling() {
   flushHistory()
   // 退出前把最后的快照落盘，小组件不会停在旧数据
   try {
-    publishWidgetSnapshot({ ...state, build: latestEngineBuildLabel() }, true)
+    publishWidgetSnapshot(state, true)
   } catch {
     // 忽略
   }
