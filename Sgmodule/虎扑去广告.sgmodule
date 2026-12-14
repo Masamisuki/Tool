@@ -1,8 +1,8 @@
-#!name=虎扑去广告
-#!desc=移除虎扑开屏/插屏广告、激励免广告弹窗、信息流广告位、帖子列表与话题页运营广告位；并清理「我的」页广告卡与「我的应用」推广九宫格。注意：为彻底去掉推广入口，「我的应用」整块九宫格（含个性换肤、Ai工坊、草稿箱等工具入口）会一并隐藏。
+#!name=虎扑去广告·纯净版
+#!desc=移除虎扑开屏/插屏广告、激励免广告弹窗、信息流广告位、帖子列表与话题页运营广告位；清理「我的」页广告卡、推广九宫格，以及「评分插眼/播客订阅」入口。已剔除对界面无效的会员卡规则。
 #!author=LHC
 #!category=去广告
-#!date=2026-12-10
+#!date=2026-12-14
 
 [Body Rewrite]
 # 开屏/插屏/批量广告位
@@ -20,11 +20,29 @@ http-response-jq ^https?://bbs\.mobileapi\.hupu\.com/.*/topics/getTopicThreads '
 # 话题页根级运营资源位
 http-response-jq ^https?://bbs\.mobileapi\.hupu\.com/.*/topics/[0-9]+(\?|$) 'del(.topicResources) | .operatingBanner = null'
 
-# 我的页：删除广告卡与「我的应用」推广九宫格整卡
-http-response-jq ^https?://bbs\.mobileapi\.hupu\.com/.*/bbsallapi/lego/data '.data.cards |= map(select(.code != "advertisement" and .code != "multiIcon"))'
-
 # 我的应用九宫格的数据源：清空游戏/达人/活动列表
 http-response-jq ^https?://fairy\.mobileapi\.hupu\.com/gallery/getmod2 '.data.game_mod.game_list = [] | .data.mang_mod.expert_list = [] | .data.zaowu_mod.play_list = []'
 
+# 我的页：删除广告卡、推广九宫格、订阅容器卡片
+http-response-jq ^https?://bbs\.mobileapi\.hupu\.com/.*/bbsallapi/lego/data '.data.cards |= map(select(.code != "advertisement" and .code != "multiIcon" and .code != "subscribe"))'
+
+# 评分插眼 / 播客订阅：删除整个字段（已实测生效）
+http-response-jq ^https?://games\.mobileapi\.hupu\.com/.*/bplcommentapi/bpl/user/score/userspace/score/v2/detail 'del(.data.subscribeModuleList)'
+
+[Rule]
+# 拦截第三方广告与统计 SDK
+DOMAIN-SUFFIX,pangolin-sdk-toutiao1.com,REJECT
+DOMAIN-SUFFIX,pglstatp-toutiao.com,REJECT
+DOMAIN-SUFFIX,snssdk.com,REJECT
+DOMAIN,mon.zijieapi.com,REJECT
+DOMAIN,log.zijieapi.com,REJECT
+DOMAIN-SUFFIX,volceapplog.com,REJECT
+DOMAIN-SUFFIX,ctobsnssdk.com,REJECT
+DOMAIN,apmplus.volces.com,REJECT
+DOMAIN,sdk.e.qq.com,REJECT
+DOMAIN,sdkquic.e.qq.com,REJECT
+DOMAIN-SUFFIX,umeng.com,REJECT
+DOMAIN,lamps-api.hoorahgo.com,REJECT
+
 [MITM]
-hostname = %APPEND% goblin.hupu.com, bbs.mobileapi.hupu.com, fairy.mobileapi.hupu.com
+hostname = %APPEND% goblin.hupu.com, bbs.mobileapi.hupu.com, fairy.mobileapi.hupu.com, games.mobileapi.hupu.com
