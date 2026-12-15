@@ -1,8 +1,8 @@
 #!name=虎扑去广告
-#!desc=移除虎扑开屏/插屏广告、激励免广告弹窗、信息流广告位、帖子列表与话题页运营广告位；清理「我的」页广告卡、推广九宫格，以及「评分插眼/播客订阅」入口。已剔除对界面无效的会员卡规则。
+#!desc=移除虎扑开屏/插屏广告、激励免广告弹窗、信息流广告位；清理「我的」页广告卡、推广九宫格与「评分插眼/播客订阅」入口；删除所有专区顶部运营横幅（含超迷足球游戏推广）及新闻流中的「AI工坊」伪装帖。已剔除对界面无效的会员卡规则。
 #!author=LHC
 #!category=去广告
-#!date=2026-12-14
+#!date=2026-12-15
 
 [Body Rewrite]
 # 开屏/插屏/批量广告位
@@ -17,8 +17,8 @@ http-response-jq ^https?://bbs\.mobileapi\.hupu\.com/.*/bbsallapi/recommend/v2/g
 # 帖子列表/专区广场/关注：保持 null 类型，替换成 [] 会导致 App 解码失败
 http-response-jq ^https?://bbs\.mobileapi\.hupu\.com/.*/topics/getTopicThreads '.data.ad_flow = null'
 
-# 话题页根级运营资源位
-http-response-jq ^https?://bbs\.mobileapi\.hupu\.com/.*/topics/[0-9]+(\?|$) 'del(.topicResources) | .operatingBanner = null'
+# 所有专区顶部运营横幅（含超迷足球游戏推广）：topicResources 在 data 层，已修正路径并通配全部专区
+http-response-jq ^https?://bbs\.mobileapi\.hupu\.com/.*/topics/[0-9]+(\?|$) '.data.topicResources = [] | .data.operatingBanner = null | .operatingBanner = null'
 
 # 我的应用九宫格的数据源：清空游戏/达人/活动列表
 http-response-jq ^https?://fairy\.mobileapi\.hupu\.com/gallery/getmod2 '.data.game_mod.game_list = [] | .data.mang_mod.expert_list = [] | .data.zaowu_mod.play_list = []'
@@ -28,6 +28,9 @@ http-response-jq ^https?://bbs\.mobileapi\.hupu\.com/.*/bbsallapi/lego/data '.da
 
 # 评分插眼 / 播客订阅：删除整个字段（已实测生效）
 http-response-jq ^https?://games\.mobileapi\.hupu\.com/.*/bplcommentapi/bpl/user/score/userspace/score/v2/detail 'del(.data.subscribeModuleList)'
+
+# 新闻流「AI工坊」伪装帖：按来源标注与跳转特征精确过滤，保留正常新闻
+http-response-jq ^https?://games\.mobileapi\.hupu\.com/.*/basketballapi/news/(recommendNewsCommonList|newsCommonList) '.result.newsCommonItems |= map(select((.data.newsDescribeInfo.describeInfo // "") != "AI工坊" and ((.data.linkUrl // "") | contains("activity-static.hupu.com/shaper") | not) and ((.data.newsContentLabel // "") | contains("drj_aigame_id") | not)))'
 
 [Rule]
 # 拦截第三方广告与统计 SDK
