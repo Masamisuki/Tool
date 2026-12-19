@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         Komari 探针批量添加延迟监测（省级节点可选 · IPv4/IPv6）
 // @namespace    http://tampermonkey.net/
-// @version      1.9
-// @description  仅在 Komari 后台 /admin/ping 延迟监测页面显示批量导入面板，IPv4/IPv6/双栈均关联全部服务器并默认开启
+// @version      2.0
+// @description  仅在 Komari 后台 /admin/ping 延迟监测页面显示批量导入面板，IPv4/IPv6/双栈均关联全部服务器并默认开启；IPv4 名称无后缀，IPv6 带 IPv6 后缀
 // @author       Assistant
 // @match        *://*/admin/ping*
 // @grant        none
@@ -24,7 +24,7 @@
 
     // 协议后缀与显示名（与 Zstatic CDN 页面一致）
     const PROTOCOLS = [
-        { key: 'ipv4', suffix: 'v4',        label: 'IPv4', name: 'IPv4' },
+        { key: 'ipv4', suffix: 'v4',        label: 'IPv4', name: '' },
         { key: 'ipv6', suffix: 'v6',        label: 'IPv6', name: 'IPv6' },
         { key: 'dual', suffix: 'dualstack', label: '双栈', name: '' }
     ];
