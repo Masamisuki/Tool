@@ -1,5 +1,5 @@
 #!name=虎扑去广告·纯净版
-#!desc=移除虎扑开屏/插屏广告、激励免广告弹窗、信息流广告位；清理「我的」页广告卡、推广九宫格与「评分插眼/播客订阅」入口；删除所有专区顶部运营横幅（含超迷足球游戏推广）、新闻流「AI工坊」伪装帖、比赛详情页的「比赛预测/情报/指数/游戏」tab，以及首页赛程下方的「球星卡/皮卡丘」游戏运营位。已剔除对界面无效的会员卡规则。
+#!desc=移除虎扑开屏/插屏广告、激励免广告弹窗、信息流广告位；清理「我的」页广告卡、推广九宫格与「评分插眼/播客订阅」入口；删除所有专区顶部运营横幅（含超迷足球游戏推广）、新闻流「AI工坊」伪装帖、比赛详情页的「比赛预测/情报/指数/游戏」tab，以及首页赛程下方的「球星卡/皮卡丘」游戏运营位；删除「我的」页「虎扑会员/虎扑红单会员」推广卡。
 #!author=LHC
 #!category=去广告
 #!date=2026-12-20
@@ -25,6 +25,9 @@ http-response-jq ^https?://fairy\.mobileapi\.hupu\.com/gallery/getmod2 '.data.ga
 
 # 我的页：删除广告卡、推广九宫格、订阅容器卡片
 http-response-jq ^https?://bbs\.mobileapi\.hupu\.com/.*/bbsallapi/lego/data '.data.cards |= map(select(.code != "advertisement" and .code != "multiIcon" and .code != "subscribe"))'
+
+# 我的页：删除「虎扑会员 / 虎扑红单会员」推广卡（标题客户端写死，须删整个字段；只删 textInfo 界面仍显示）
+http-response-jq ^https?://games\.mobileapi\.hupu\.com/.*/bplapi/user/v1/more 'del(.result.vipInfo, .result.redVipInfo)'
 
 # 评分插眼 / 播客订阅：删除整个字段（已实测生效）
 http-response-jq ^https?://games\.mobileapi\.hupu\.com/.*/bplcommentapi/bpl/user/score/userspace/score/v2/detail 'del(.data.subscribeModuleList)'
