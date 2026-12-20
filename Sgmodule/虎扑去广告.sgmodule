@@ -1,5 +1,5 @@
 #!name=虎扑去广告·纯净版
-#!desc=移除虎扑开屏/插屏广告、激励免广告弹窗、信息流广告位；清理「我的」页广告卡、推广九宫格与「评分插眼/播客订阅」入口；删除所有专区顶部运营横幅（含超迷足球游戏推广）、新闻流「AI工坊」伪装帖，以及比赛详情页的「比赛预测/情报/指数/游戏」tab。已剔除对界面无效的会员卡规则。
+#!desc=移除虎扑开屏/插屏广告、激励免广告弹窗、信息流广告位；清理「我的」页广告卡、推广九宫格与「评分插眼/播客订阅」入口；删除所有专区顶部运营横幅（含超迷足球游戏推广）、新闻流「AI工坊」伪装帖、比赛详情页的「比赛预测/情报/指数/游戏」tab，以及首页赛程下方的「球星卡/皮卡丘」游戏运营位。已剔除对界面无效的会员卡规则。
 #!author=LHC
 #!category=去广告
 #!date=2026-12-20
@@ -34,6 +34,9 @@ http-response-jq ^https?://games\.mobileapi\.hupu\.com/.*/basketballapi/news/(re
 
 # 比赛详情页 tab：删除「比赛预测/情报/指数/游戏」及所有 live_custom_ 自定义游戏 tab（曼巴挑战/保级挑战等），并修正默认 tab 避免打开空页
 http-response-jq ^https?://match-api\.hupu\.com/.*/matchallapi/liveTabList '.result.categoryList |= map(select(.categoryId != "live_lottery" and .categoryId != "live_insight" and .categoryId != "live_odds" and .categoryId != "live_game" and (.categoryId | startswith("live_custom_") | not))) | .result.defaultCategoryId = (if .result.defaultCategoryId == "live_lottery" or .result.defaultCategoryId == "live_insight" or .result.defaultCategoryId == "live_odds" or .result.defaultCategoryId == "live_game" or (.result.defaultCategoryId | startswith("live_custom_")) then (.result.categoryList[0].categoryId // null) else .result.defaultCategoryId end)'
+
+# 首页赛程下方的游戏运营位（皮卡丘/球星卡）：清空 match 组件的 eventInfo，保留赛程比分
+http-response-jq ^https?://games\.mobileapi\.hupu\.com/.*/bplbffapi/device/v1/nav/content '.result.components |= map(if .code == "match" and (.data.eventInfo | type == "array") then (.data.eventInfo |= map(select(((.jumpLink // "") | test("shaper|activity-static")) | not))) else . end)'
 
 [Rule]
 # 拦截第三方广告与统计 SDK
