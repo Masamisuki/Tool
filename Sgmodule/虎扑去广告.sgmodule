@@ -1,8 +1,8 @@
-#!name=虎扑去广告
-#!desc=移除虎扑开屏/插屏广告、激励免广告弹窗、信息流广告位；清理「我的」页广告卡、推广九宫格与「评分插眼/播客订阅」入口；删除所有专区顶部运营横幅（含超迷足球游戏推广）及新闻流中的「AI工坊」伪装帖。已剔除对界面无效的会员卡规则。
+#!name=虎扑去广告·纯净版
+#!desc=移除虎扑开屏/插屏广告、激励免广告弹窗、信息流广告位；清理「我的」页广告卡、推广九宫格与「评分插眼/播客订阅」入口；删除所有专区顶部运营横幅（含超迷足球游戏推广）、新闻流「AI工坊」伪装帖，以及比赛详情页的「比赛预测/情报/指数/游戏」tab。已剔除对界面无效的会员卡规则。
 #!author=LHC
 #!category=去广告
-#!date=2026-12-15
+#!date=2026-12-20
 
 [Body Rewrite]
 # 开屏/插屏/批量广告位
@@ -32,6 +32,9 @@ http-response-jq ^https?://games\.mobileapi\.hupu\.com/.*/bplcommentapi/bpl/user
 # 新闻流「AI工坊」伪装帖：按来源标注与跳转特征精确过滤，保留正常新闻
 http-response-jq ^https?://games\.mobileapi\.hupu\.com/.*/basketballapi/news/(recommendNewsCommonList|newsCommonList) '.result.newsCommonItems |= map(select((.data.newsDescribeInfo.describeInfo // "") != "AI工坊" and ((.data.linkUrl // "") | contains("activity-static.hupu.com/shaper") | not) and ((.data.newsContentLabel // "") | contains("drj_aigame_id") | not)))'
 
+# 比赛详情页 tab：删除「比赛预测/情报/指数/游戏」，并修正默认 tab 避免打开空页
+http-response-jq ^https?://match-api\.hupu\.com/.*/matchallapi/liveTabList '.result.categoryList |= map(select(.categoryId != "live_lottery" and .categoryId != "live_insight" and .categoryId != "live_odds" and .categoryId != "live_game")) | .result.defaultCategoryId = (if .result.defaultCategoryId == "live_lottery" or .result.defaultCategoryId == "live_insight" or .result.defaultCategoryId == "live_odds" or .result.defaultCategoryId == "live_game" then (.result.categoryList[0].categoryId // null) else .result.defaultCategoryId end)'
+
 [Rule]
 # 拦截第三方广告与统计 SDK
 DOMAIN-SUFFIX,pangolin-sdk-toutiao1.com,REJECT
@@ -48,4 +51,4 @@ DOMAIN-SUFFIX,umeng.com,REJECT
 DOMAIN,lamps-api.hoorahgo.com,REJECT
 
 [MITM]
-hostname = %APPEND% goblin.hupu.com, bbs.mobileapi.hupu.com, fairy.mobileapi.hupu.com, games.mobileapi.hupu.com
+hostname = %APPEND% goblin.hupu.com, bbs.mobileapi.hupu.com, fairy.mobileapi.hupu.com, games.mobileapi.hupu.com, match-api.hupu.com
