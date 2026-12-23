@@ -1,5 +1,5 @@
 #!name=懂球帝去广告
-#!desc=移除懂球帝开屏广告（plat/v4）、信息流广告（plat/v3）及 anythink 聚合的美团等第三方信息流广告；精简「我的」页（仅保留我的消息/浏览历史/深色模式）；比赛详情页仅保留「赛况/阵容」tab；拦截第三方广告与统计 SDK。基于抓包分析编写。
+#!desc=移除懂球帝开屏广告（plat/v4）、信息流广告（plat/v3）及 anythink 聚合的美团等第三方信息流广告；比赛详情页仅保留「赛况/阵容」tab；拦截第三方广告与统计 SDK。基于抓包分析编写。
 #!author=
 #!category=去广告
 #!date=2026-12-23
@@ -13,9 +13,6 @@ http-response-jq ^https?://ap\.dongdianqiu\.com/plat/v3 '. = []'
 
 # 美团等第三方信息流广告：anythink 聚合接口返回 data.seatbid 广告列表
 http-response-jq ^https?://adx-bj-req\.anythinktech\.com/request '.data.seatbid = []'
-
-# 「我的」页：清空 sidebar 侧栏入口（红钻充值/开通会员/万能卡/免费推荐/足坛股市/球衣编辑器/我是教练/趣味互动驿站/剑南春小酒馆/开通懂球号），保留 App 固定的我的消息/浏览历史/深色模式
-http-response-jq ^https?://article\.dongdianqiu\.com/common/sidebar '.data = []'
 
 # 比赛详情页 tab：仅保留「赛况(matchinfo)/阵容(lineup)」，删除情报/分析/专家/指数/专属网站，并修正默认 tab
 http-response-jq ^https?://api\.dongdianqiu\.com/data/detail/match/ '.tabs.list |= map(select(.tab == "matchinfo" or .tab == "lineup")) | .tabs.tabs_default = (if .tabs.tabs_default == "matchinfo" or .tabs.tabs_default == "lineup" then .tabs.tabs_default else "matchinfo" end)'
@@ -38,4 +35,4 @@ DOMAIN-SUFFIX,statisticslinks.com,REJECT
 DOMAIN,dab.dongdianqiu.com,REJECT
 
 [MITM]
-hostname = %APPEND% ap.dongdianqiu.com, adx-bj-req.anythinktech.com, article.dongdianqiu.com, api.dongdianqiu.com
+hostname = %APPEND% ap.dongdianqiu.com, adx-bj-req.anythinktech.com, api.dongdianqiu.com
