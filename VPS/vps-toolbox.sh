@@ -25,7 +25,7 @@ export PATH
 umask 022
 hash -r 2>/dev/null || true
 
-VERSION="3.70"
+VERSION="3.71"
 
 # 安装后的命令名
 CMD_NAME="qc"
@@ -2394,8 +2394,9 @@ _ipv6_snapshot() {  # _ipv6_snapshot <文件>
   : > "$out" || return 1
   for i in all default $(_ipv6_all_ifs); do
     v="$(_ipv6_get "$i")"
-    [ -n "$v" ] && printf '%s=%s
-' "$i" "$v" >> "$out" || return 1
+    # 个别接口可能没有 disable_ipv6 文件，跳过而不是让整个快照失败
+    [ -n "$v" ] || continue
+    printf '%s=%s\n' "$i" "$v" >> "$out" || return 1
   done
   chmod 600 "$out" 2>/dev/null || true
   return 0
