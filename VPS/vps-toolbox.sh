@@ -25,7 +25,7 @@ export PATH
 umask 022
 hash -r 2>/dev/null || true
 
-VERSION="3.66"
+VERSION="3.67"
 
 # 安装后的命令名
 CMD_NAME="qc"
@@ -63,8 +63,8 @@ declare -A REMOTE_MARKERS=(
   ["tcpfit"]="单机 TCP 调优代理"
   ["warp-go.sh"]="trap cleanup_resources EXIT INT TERM"
   ["install-lite.sh"]="POSIX installer for systemd Linux and OpenWrt/procd soft routers."
-  ["NodeQuality"]="LloydAsp/NodeQuality"
-  ["TcpQuality"]="TcpQuality 默认入口"
+  ["NodeQuality"]="github.com/mihomoQ/NodeQuality"
+  ["TcpQuality"]="ningyvu/TcpQuality"
   ["bbrv3"]="# Managed by Actions-bbr-v3"
   ["get-docker.sh"]="Docker Engine for Linux installation script."
   ["mmwx-install"]="# 妙妙屋X - Xray 服务器管理与订阅拼车系统 安装脚本"
@@ -3008,14 +3008,14 @@ act_lite() {
 act_nodequality() {
   step "NodeQuality —— 综合测评（IP 质量 / 硬件 / 网络 / 回程）"
   info "会下载 BenchOS 运行环境，耗时较长（数分钟）"
-  run_remote "NodeQuality" "https://run.NodeQuality.com?$(date +%s)" bash
+  run_remote "NodeQuality" "https://ba.sh/NodeQuality" bash
 }
 
 act_tcpquality() {
   step "TcpQuality —— TCP 质量测试"
   info "默认在临时 Debian rootfs 的 chroot 中运行"
   run_remote "TcpQuality" \
-    "https://raw.githubusercontent.com/ibsgss/TcpQuality/main/runTcpQuality.sh?$(date +%s)" \
+    "https://raw.githubusercontent.com/ningyvu/TcpQuality/main/runTcpQuality.sh?$(date +%s)" \
     bash
 }
 
