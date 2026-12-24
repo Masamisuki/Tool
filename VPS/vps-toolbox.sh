@@ -25,7 +25,7 @@ export PATH
 umask 022
 hash -r 2>/dev/null || true
 
-VERSION="3.67"
+VERSION="3.68"
 
 # 安装后的命令名
 CMD_NAME="qc"
@@ -79,22 +79,67 @@ HAVE_TTY=0
 if { true < /dev/tty; } 2>/dev/null; then HAVE_TTY=1; fi
 
 # ---------------------------------------------------------------- 颜色
-if [ -t 1 ]; then   # 只在 stdout 是终端时上色，重定向/管道里不输出转义符
+if [ -t 1 ] && [ -z "${NO_COLOR:-}" ] && [ "${TERM:-}" != "dumb" ]; then
+  # 只在 stdout 是终端时上色，重定向/管道里不输出转义符；NO_COLOR/TERM=dumb 时不上色
   RED=$'\033[0;31m'; GREEN=$'\033[0;32m'; YELLOW=$'\033[1;33m'
   BLUE=$'\033[0;34m'; CYAN=$'\033[0;36m'; MAGENTA=$'\033[0;35m'
   BOLD=$'\033[1m'; DIM=$'\033[2m'; NC=$'\033[0m'
+  # 菜单分组色：真彩色 > 256 色 > 基础色，逐级降级，老终端也不会乱码
+  case "${COLORTERM:-}" in
+    truecolor|24bit)
+      C1=$'\033[38;2;56;189;248m';  C2=$'\033[38;2;167;139;250m'
+      C3=$'\033[38;2;52;211;153m';  C4=$'\033[38;2;251;191;36m'
+      C5=$'\033[38;2;148;163;184m'; TITLE_C=$'\033[38;2;224;242;254m'
+      MUTED=$'\033[38;2;100;116;139m'; TRUECOLOR=1 ;;
+    *)
+      if [ "$(tput colors 2>/dev/null || echo 0)" -ge 256 ] 2>/dev/null; then
+        C1=$'\033[38;5;75m'; C2=$'\033[38;5;141m'; C3=$'\033[38;5;78m'
+        C4=$'\033[38;5;214m'; C5=$'\033[38;5;103m'; TITLE_C=$'\033[38;5;195m'
+        MUTED=$'\033[38;5;60m'; TRUECOLOR=0
+      else
+        C1="$CYAN"; C2="$MAGENTA"; C3="$GREEN"; C4="$YELLOW"; C5="$DIM"
+        TITLE_C="$BOLD"; MUTED="$DIM"; TRUECOLOR=0
+      fi ;;
+  esac
 else
   RED=''; GREEN=''; YELLOW=''; BLUE=''; CYAN=''; MAGENTA=''; BOLD=''; DIM=''; NC=''
+  C1=''; C2=''; C3=''; C4=''; C5=''; TITLE_C=''; MUTED=''; TRUECOLOR=0
 fi
 
 # ---------------------------------------------------------------- 基础输出
-hr()    { printf '%s\n' "${DIM}──────────────────────────────────────────────────────────────${NC}"; }
+term_cols() {
+  local c
+  c="$(tput cols 2>/dev/null || true)"
+  case "$c" in ''|*[!0-9]*) c=80 ;; esac
+  [ "$c" -lt 40 ] && c=40
+  printf '%s' "$c"
+}
+# 画一条指定长度的横线（字符数按显示宽度算，─ 占 1 格）
+_line() { local n="$1" out='' i; for ((i=0;i<n;i++)); do out+='─'; done; printf '%s' "$out"; }
+hr() {
+  local w; w="$(term_cols)"; [ "$w" -gt 64 ] && w=64
+  printf '  %s%s%s\n' "$MUTED" "$(_line $((w-4)))" "$NC"
+}
 info()  { printf '  %s\n' "$1"; }
 dim()   { printf '  %s%s%s\n' "$DIM" "$1" "$NC"; }
 ok()    { printf '  %s✔%s %s\n' "$GREEN" "$NC" "$1"; }
 warn()  { printf '  %s⚠%s %s\n' "$YELLOW" "$NC" "$1"; }
 err()   { printf '  %s✘%s %s\n' "$RED" "$NC" "$1"; }
-step()  { printf '\n%s▸ %s%s\n' "$BOLD" "$1" "$NC"; }
+step()  { printf '\n  %s▸%s %s%s%s\n' "$C1" "$NC" "$BOLD" "$1" "$NC"; }
+# 子菜单条目：mi 编号 "名称" [分组色]；0 返回自动置灰
+mi() {
+  if [ "$1" = "0" ]; then
+    printf '  %s%2s%s  %s%s%s\n' "$MUTED" "$1" "$NC" "$MUTED" "$2" "$NC"
+  else
+    printf '  %s%s%2s%s  %s\n' "${3:-$C1}" "$BOLD" "$1" "$NC" "$2"
+  fi
+}
+# 菜单分组标题：grp "名称" 颜色 名称显示宽度
+grp() {
+  local w; w="$(term_cols)"; [ "$w" -gt 64 ] && w=64
+  local tail=$((w - 8 - $3)); [ "$tail" -lt 0 ] && tail=0
+  printf '\n  %s─ %s%s %s%s%s\n' "$2" "$1" "$NC" "$MUTED" "$(_line "$tail")" "$NC"
+}
 
 # ---------------------------------------------------------------- 输入（关键）
 # 优先读 /dev/tty，保证 `curl | bash` 时也能交互
@@ -1347,14 +1392,14 @@ _ssh_f2b_menu() {
     info "服务状态：$(_ssh_f2b_status)"
     dim "  最大重试 $(_ssh_f2b_get maxretry)  封禁 $(_ssh_f2b_get bantime)s  窗口 $(_ssh_f2b_get findtime)s"
     echo
-    info "  1) 安装 / 重装"
-    info "  2) 启用 / 停止服务"
-    info "  3) 改最大重试次数（当前 $(_ssh_f2b_get maxretry)）"
-    info "  4) 改封禁时长 秒（当前 $(_ssh_f2b_get bantime)）"
-    info "  5) 改监测窗口 秒（当前 $(_ssh_f2b_get findtime)）"
-    info "  6) 查看最近封禁"
-    info "  7) 卸载 Fail2Ban"
-    info "  0) 返回"
+    mi 1 "安装 / 重装" "$C2"
+    mi 2 "启用 / 停止服务" "$C2"
+    mi 3 "改最大重试次数（当前 $(_ssh_f2b_get maxretry)）" "$C2"
+    mi 4 "改封禁时长 秒（当前 $(_ssh_f2b_get bantime)）" "$C2"
+    mi 5 "改监测窗口 秒（当前 $(_ssh_f2b_get findtime)）" "$C2"
+    mi 6 "查看最近封禁" "$C2"
+    mi 7 "卸载 Fail2Ban" "$C2"
+    mi 0 "返回"
     if ! ask "  选择 [0-7]: " c; then echo; return 0; fi
     case "$c" in
       1) _ssh_f2b_install ;;
@@ -1688,11 +1733,11 @@ _ssh_keys_menu() {
     done
   fi
   echo
-  info "  1) 添加公钥（手动粘贴）"
-  info "  2) 从 GitHub 拉取公钥（推荐，输用户名即可）"
-  info "  3) 删除指定公钥"
-  info "  4) 清空全部公钥"
-  info "  0) 返回"
+  mi 1 "添加公钥（手动粘贴）" "$C2"
+  mi 2 "从 GitHub 拉取公钥（推荐，输用户名即可）" "$C2"
+  mi 3 "删除指定公钥" "$C2"
+  mi 4 "清空全部公钥" "$C2"
+  mi 0 "返回"
   local c
   if ! ask "  选择 [0-4]: " c; then echo; return 0; fi
   case "$c" in
@@ -1985,12 +2030,12 @@ _ssh_uninstall_menu() {
   warn "恢复操作改的是登录通道，可能让当前连接失效，请确认你仍能登录后再动手"
   local c
   while true; do
-    info "  1) 恢复 SSH 端口为 22"
-    info "  2) 恢复密码登录为 yes"
-    info "  3) 卸载 Fail2Ban（含配置与数据库）"
-    info "  4) 删除本工具导入的公钥"
-    info "  5) 一键全部恢复（1+2+3，不删公钥以防锁死）"
-    info "  0) 返回"
+    mi 1 "恢复 SSH 端口为 22" "$C2"
+    mi 2 "恢复密码登录为 yes" "$C2"
+    mi 3 "卸载 Fail2Ban（含配置与数据库）" "$C2"
+    mi 4 "删除本工具导入的公钥" "$C2"
+    mi 5 "一键全部恢复（1+2+3，不删公钥以防锁死）" "$C2"
+    mi 0 "返回"
     if ! ask "  选择 [0-5]: " c; then echo; return 0; fi
     case "$c" in
       1) _ssh_restore_port ;;
@@ -2229,12 +2274,12 @@ act_keysh() {
   echo
   local c
   while true; do
-    info "  1) 密钥管理（添加 / 查看 / 删除）"
-    info "  2) 密码登录开关"
-    info "  3) Fail2Ban 防暴破"
-    info "  4) 修改 SSH 端口"
-    info "  5) 卸载 / 恢复原状"
-    info "  0) 返回工具箱"
+    mi 1 "密钥管理（添加 / 查看 / 删除）" "$C2"
+    mi 2 "密码登录开关" "$C2"
+    mi 3 "Fail2Ban 防暴破" "$C2"
+    mi 4 "修改 SSH 端口" "$C2"
+    mi 5 "卸载 / 恢复原状" "$C2"
+    mi 0 "返回工具箱"
     if ! ask "  选择 [0-5]: " c; then echo; return 0; fi
     case "$c" in
       1) _ssh_keys_menu ;;
@@ -2982,10 +3027,10 @@ act_ipv6() {
   fi
 
   echo
-  info "  1) 临时禁用      ${DIM}sysctl -w，只改运行时，重启自动恢复${NC}"
-  info "  2) 永久禁用      ${DIM}写 /etc/sysctl.d/99-disable-ipv6.conf${NC}"
-  info "  3) 取消永久禁用  ${DIM}删除配置并尽力恢复 IPv6${NC}"
-  info "  0) 返回"
+  mi 1 "临时禁用      ${DIM}sysctl -w，只改运行时，重启自动恢复${NC}" "$C2"
+  mi 2 "永久禁用      ${DIM}写 /etc/sysctl.d/99-disable-ipv6.conf${NC}" "$C2"
+  mi 3 "取消永久禁用  ${DIM}删除配置并尽力恢复 IPv6${NC}" "$C2"
+  mi 0 "返回"
   echo
   ask "  请选择 [0-3]: " a
 
@@ -3129,11 +3174,11 @@ act_iperf3() {
       warn "iperf3.service 处于 enabled（开机会自动启动），选 2 可 disable"
     fi
     hr; echo
-    info "  1) 启动（可指定端口，默认 5201）"
-    info "  2) 停止（只停本工具启动的 + systemd 托管的）"
-    info "  3) 重启（换端口）"
-    info "  4) 显示测速命令"
-    info "  0) 返回"
+    mi 1 "启动（可指定端口，默认 5201）" "$C4"
+    mi 2 "停止（只停本工具启动的 + systemd 托管的）" "$C4"
+    mi 3 "重启（换端口）" "$C4"
+    mi 4 "显示测速命令" "$C4"
+    mi 0 "返回"
     echo
     if ! ask "  请选择 [0-4]: " a; then return 0; fi
     case "${a:-0}" in
@@ -3360,13 +3405,13 @@ act_speedtest() {
     fi
     hr
     echo
-    info "  1) 安装 / 更新 Speedtest CLI"
-    info "  2) 开始测速（自动选最近服务器）"
-    info "  3) 指定服务器测速（输入 ID，或列出 Ookla 附近节点）"
-    info "  4) 列出 Ookla 附近服务器（按 IP 定位，可能不准）"
-    info "  5) 按国家/地区选节点 ★ 推荐（IP 定位不准时用）"
-    info "  6) 卸载（清二进制 + 许可配置 + 地区节点缓存）"
-    info "  0) 返回"
+    mi 1 "安装 / 更新 Speedtest CLI" "$C4"
+    mi 2 "开始测速（自动选最近服务器）" "$C4"
+    mi 3 "指定服务器测速（输入 ID，或列出 Ookla 附近节点）" "$C4"
+    mi 4 "列出 Ookla 附近服务器（按 IP 定位，可能不准）" "$C4"
+    mi 5 "按国家/地区选节点 ★ 推荐（IP 定位不准时用）" "$C4"
+    mi 6 "卸载（清二进制 + 许可配置 + 地区节点缓存）" "$C4"
+    mi 0 "返回"
     echo
     dim "  提示：若 IP 定位与实际所在地不符（如人在新加坡却显示德国），用 5 选地区节点"
     echo
@@ -3880,9 +3925,9 @@ act_qc_menu() {
     info "安装后可在任意 shell 直接输入 ${CMD_NAME} 打开菜单"
   fi
   echo
-  info "  1) 安装 / 更新为最新版"
-  info "  2) 卸载"
-  info "  0) 返回"
+  mi 1 "安装 / 更新为最新版" "$C5"
+  mi 2 "卸载" "$C5"
+  mi 0 "返回"
   echo
   if ! ask "  请选择 [0-2]: " a; then return 0; fi
   case "${a:-0}" in
@@ -3895,47 +3940,112 @@ act_qc_menu() {
 
 # ================================================================ 菜单
 
+# 标题下渐变线：真彩色逐格插值（天蓝→紫），否则三段色
+_gradient_line() {
+  local w="$1" i r g b out=''
+  if [ "${TRUECOLOR:-0}" = 1 ] && [ -n "$NC" ]; then
+    for ((i=0;i<w;i++)); do
+      r=$(( 56 + (167-56)*i/w )); g=$(( 189 + (139-189)*i/w )); b=$(( 248 + (250-248)*i/w ))
+      out+="$(printf '\033[38;2;%d;%d;%dm─' "$r" "$g" "$b")"
+    done
+    printf '%s%s' "$out" "$NC"
+  else
+    local a=$((w/3)) b2=$((w/3))
+    printf '%s%s%s%s%s%s%s' "$C1" "$(_line "$a")" "$C2" "$(_line "$b2")" "$C5" "$(_line $((w-a-b2)))" "$NC"
+  fi
+}
+
+# 居中打印一行：_center 显示宽度 文本（已含颜色码）
+_center() {
+  local w; w="$(term_cols)"; [ "$w" -gt 64 ] && w=64
+  local pad=$(( (w - $1) / 2 )); [ "$pad" -lt 2 ] && pad=2
+  printf '%*s%s\n' "$pad" '' "$2"
+}
+
 banner() {
   [ "$HAVE_TTY" = 1 ] && clear 2>/dev/null || true
-  printf '%s\n' "${CYAN}${BOLD}"
-  printf '   ╔══════════════════════════════════════════════════════════╗\n'
-  printf '   ║              VPS 常用工具箱   v%-4s                      ║\n' "$VERSION"
-  printf '   ║        基础环境 · 网络调优 · 安全 · 代理 · 测评           ║\n'
-  printf '   ╚══════════════════════════════════════════════════════════╝\n'
-  printf '%s\n' "${NC}"
-  printf '  %s主机%s %s   %s内核%s %s\n' "$DIM" "$NC" "$(hostname)" "$DIM" "$NC" "$(uname -r)"
-  printf '  %s系统%s %s\n' "$DIM" "$NC" "$( (. /etc/os-release 2>/dev/null; echo "${PRETTY_NAME:-未知}") )"
-  printf '  %s时间%s %s\n' "$DIM" "$NC" "$(date '+%Y-%m-%d %H:%M:%S %Z')"
-  if [ -f "$INSTALL_PATH" ]; then
-    printf '  %s✔%s %s 命令已安装，任何地方输入 %s%s%s 即可打开本菜单\n' \
-      "$GREEN" "$NC" "$CMD_NAME" "$BOLD" "$CMD_NAME" "$NC"
-  else
-    printf '  %s提示：选 17 安装 %s%s%s 命令，以后直接敲 %s%s%s 进菜单%s\n' \
-      "$DIM" "$BOLD" "$CMD_NAME" "$NC" "$BOLD" "$CMD_NAME" "$NC" "$NC"
-  fi
+  local cols w; cols="$(term_cols)"; w="$cols"; [ "$w" -gt 64 ] && w=64
   echo
+  _center 19 "${C1}◆${NC} ${TITLE_C}${BOLD}VPS 工具箱${NC} ${MUTED}v${VERSION}${NC}"
+  _center 32 "${MUTED}基础 · 调优 · 安全 · 面板 · 测评${NC}"
+  printf '  %s\n' "$(_gradient_line $((w-4)))"
+  # 系统名缩短：Debian 13 / Ubuntu 24.04，拿不到就用 PRETTY_NAME
+  local os_name
+  os_name="$( (. /etc/os-release 2>/dev/null
+    if [ -n "${ID:-}" ] && [ -n "${VERSION_ID:-}" ]; then
+      printf '%s %s' "$(printf '%s' "$ID" | sed 's/^./\U&/')" "$VERSION_ID"
+    else printf '%s' "${PRETTY_NAME:-未知系统}"; fi) )"
+  local qc_state
+  if [ -f "$INSTALL_PATH" ]; then
+    qc_state="${GREEN}●${NC} ${CMD_NAME} 已安装"
+  else
+    qc_state="${MUTED}○ ${CMD_NAME} 未安装（选 17 安装）${NC}"
+  fi
+  local host kern
+  host="$(hostname)"; kern="$(uname -r | sed 's/[-+].*//')"
+  # 显示宽度按组件算（主机名/系统/内核为 ASCII，qc 状态宽度固定），
+  # 不依赖 locale：C locale 下 ${#var} 数的是字节，逐字算宽度会算错
+  local qc_w=11
+  [ -f "$INSTALL_PATH" ] || qc_w=25
+  local iw=$(( $(printf %s "$host" | wc -c) + 3 + $(printf %s "$os_name" | wc -c) \
+             + 3 + $(printf %s "$kern" | wc -c) + 3 + qc_w ))
+  if [ "$iw" -le $((cols-4)) ]; then
+    _center "$iw" "${MUTED}${host} · ${os_name} · ${kern} ·${NC} ${qc_state}"
+  else
+    printf '  %s%s · %s · %s%s\n' "$MUTED" "$host" "$os_name" "$kern" "$NC"
+    printf '  %s\n' "$qc_state"
+  fi
+}
+
+# 主菜单条目对：宽屏双列（左列补空格对齐到 28 格），窄屏单列
+# _pair 颜色 编号 名称 名称宽度 [编号2 名称2]；名称宽度手工标注，避开 locale 差异
+_pair() {
+  local color="$1" n1="$2" t1="$3" w1="$4" n2="${5:-}" t2="${6:-}"
+  local cols; cols="$(term_cols)"
+  if [ "$cols" -ge 64 ] && [ -n "$n2" ]; then
+    local pad=$((28 - 6 - w1)); [ "$pad" -lt 2 ] && pad=2
+    if [ "$n1" = "18" ]; then
+      printf '  %s%s%2s%s  %s%s%s%*s%s%s%2s%s  %s%s%s\n' \
+        "$RED" "$BOLD" "$n1" "$NC" "$RED" "$t1" "$NC" "$pad" '' \
+        "$MUTED" "$BOLD" "$n2" "$NC" "$MUTED" "$t2" "$NC"
+    else
+      printf '  %s%s%2s%s  %s%*s%s%s%2s%s  %s\n' \
+        "$color" "$BOLD" "$n1" "$NC" "$t1" "$pad" '' \
+        "$color" "$BOLD" "$n2" "$NC" "$t2"
+    fi
+  else
+    if [ "$n1" = "18" ]; then
+      printf '  %s%s%2s%s  %s%s%s\n' "$RED" "$BOLD" "$n1" "$NC" "$RED" "$t1" "$NC"
+    else
+      printf '  %s%s%2s%s  %s\n' "$color" "$BOLD" "$n1" "$NC" "$t1"
+    fi
+    if [ -n "$n2" ]; then
+      if [ "$n2" = "0" ]; then
+        printf '  %s%s%2s%s  %s%s%s\n' "$MUTED" "$BOLD" "$n2" "$NC" "$MUTED" "$t2" "$NC"
+      else
+        printf '  %s%s%2s%s  %s\n' "$color" "$BOLD" "$n2" "$NC" "$t2"
+      fi
+    fi
+  fi
 }
 
 menu() {
-  printf '  %s%2s)%s  一键基础初始化\n' "$CYAN$BOLD" "1" "$NC"
-  printf '  %s%2s)%s  BBR v3 优化脚本\n' "$CYAN$BOLD" "2" "$NC"
-  printf '  %s%2s)%s  BBRv3 内核\n' "$CYAN$BOLD" "3" "$NC"
-  printf '  %s%2s)%s  TCP 调优\n' "$CYAN$BOLD" "4" "$NC"
-  printf '  %s%2s)%s  SSH 加固（内置）\n' "$CYAN$BOLD" "5" "$NC"
-  printf '  %s%2s)%s  IPv6 管理\n' "$CYAN$BOLD" "6" "$NC"
-  printf '  %s%2s)%s  Docker 安装\n' "$CYAN$BOLD" "7" "$NC"
-  printf '  %s%2s)%s  Flyx 面板\n' "$CYAN$BOLD" "8" "$NC"
-  printf '  %s%2s)%s  DStatus 面板安装\n' "$CYAN$BOLD" "9" "$NC"
-  printf '  %s%2s)%s  妙妙屋X 安装\n' "$CYAN$BOLD" "10" "$NC"
-  printf '  %s%2s)%s  Komari Lite\n' "$CYAN$BOLD" "11" "$NC"
-  printf '  %s%2s)%s  NodeQuality\n' "$CYAN$BOLD" "12" "$NC"
-  printf '  %s%2s)%s  TcpQuality\n' "$CYAN$BOLD" "13" "$NC"
-  printf '  %s%2s)%s  iperf3 服务端\n' "$CYAN$BOLD" "14" "$NC"
-  printf '  %s%2s)%s  Speedtest 测速\n' "$CYAN$BOLD" "15" "$NC"
-  printf '  %s%2s)%s  查看系统状态汇总\n' "$CYAN$BOLD" "16" "$NC"
-  printf '  %s%2s)%s  安装/卸载 qc 快捷命令\n' "$CYAN$BOLD" "17" "$NC"
-  printf '  %s%2s)%s  %s重装系统 (DD)%s\n' "$CYAN$BOLD" "18" "$NC" "$RED" "$NC"
-  printf '  %s%2s)%s  %s退出%s\n' "$CYAN$BOLD" "0" "$NC" "$DIM" "$NC"
+  grp "基础与调优" "$C1" 10
+  _pair "$C1" 1 "一键基础初始化" 14 2 "BBR v3 优化脚本"
+  _pair "$C1" 3 "BBRv3 内核" 10 4 "TCP 调优"
+  grp "安全与网络" "$C2" 10
+  _pair "$C2" 5 "SSH 加固" 8 6 "IPv6 管理"
+  grp "面板与代理" "$C3" 10
+  _pair "$C3" 7 "Docker 安装" 11 8 "Flyx 面板"
+  _pair "$C3" 9 "DStatus 面板安装" 16 10 "妙妙屋X 安装"
+  _pair "$C3" 11 "Komari Lite" 11
+  grp "测评" "$C4" 4
+  _pair "$C4" 12 "NodeQuality" 11 13 "TcpQuality"
+  _pair "$C4" 14 "iperf3 服务端" 13 15 "Speedtest 测速"
+  grp "系统" "$C5" 4
+  _pair "$C5" 16 "系统状态汇总" 12 17 "qc 快捷命令"
+  _pair "$C5" 18 "重装系统 DD ⚠" 13 0 "退出"
+  echo
   hr
 }
 
@@ -3944,7 +4054,7 @@ main() {
   while true; do
     banner
     menu
-    if ! ask "  ${BOLD}请输入选项${NC} [0-18]: " choice; then
+    if ! ask "  ${C1}❯${NC} ${BOLD}请输入选项${NC} ${MUTED}[0-18]${NC} " choice; then
       if [ "${_INTERRUPTED:-0}" = 1 ]; then printf '\n  %s已中断，退出%s\n\n' "$CYAN" "$NC"; exit 130; fi
       printf '\n  %s输入结束，退出%s\n\n' "$CYAN" "$NC"; exit 0
     fi
