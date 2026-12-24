@@ -25,7 +25,7 @@ export PATH
 umask 022
 hash -r 2>/dev/null || true
 
-VERSION="3.68"
+VERSION="3.69"
 
 # 安装后的命令名
 CMD_NAME="qc"
@@ -223,7 +223,7 @@ _require_root() {
 
 # ---------------------------------------------------------------- 临时文件清理
 # Ctrl+C 时各函数里的 rm 跑不到，这里兜底
-# 临时目录名带本进程 PID（见 run_remote / act_flyx），trap 只清自己的，多实例并发不互删
+# 临时目录名带本进程 PID（见 run_remote），trap 只清自己的，多实例并发不互删
 _CLEANUP_FILES=()
 _register_tmp() { _CLEANUP_FILES+=("$1"); }
 _cleanup_tmp() {
@@ -3560,70 +3560,6 @@ act_docker() {
 }
 
 
-act_flyx() {
-  step "Flyx 面板 —— 一键安装脚本（kure29/flyx）"
-  info "发布页：https://github.com/kure29/flyx/releases/latest"
-  echo
-  dim "  安装命令："
-  dim "  curl -L https://github.com/kure29/flyx/releases/latest/download/panel_install.sh -o panel_install.sh && chmod +x panel_install.sh && ./panel_install.sh"
-  echo
-  dim "  要求: Debian/Ubuntu + root；需要能访问 github.com"
-  dim "  访问不了 github 时可在 https://github.com/ 前加加速前缀（如 https://ghfast.top/）"
-  echo
-  if ! confirm_explicit "确认执行 Flyx 面板安装？"; then warn "已取消"; return 0; fi
-
-  local dir rc=0
-  # 临时目录名带上本进程 PID：多实例并发时 trap 只清自己的
-  dir="$(mktemp -d "${TMPDIR:-/tmp}/vpstool.$$.XXXXXX")" || { err "无法创建临时目录"; return 1; }
-
-  step "下载 panel_install.sh"
-  if ! fetch "https://github.com/kure29/flyx/releases/latest/download/panel_install.sh" "$dir/panel_install.sh"; then
-    err "下载失败（网络不通 / 地址失效 / 被墙）"
-    rm -rf "$dir"; return 1
-  fi
-  if [ ! -s "$dir/panel_install.sh" ]; then
-    err "下载内容为空"
-    rm -rf "$dir"; return 1
-  fi
-  # 内容校验：先拒掉 HTML 错误页，再核对标志行（上游标志行已对照源码核对，REPO="kure29/flyx"，2026-11-19）。
-  # 这里不走 run_remote：安装脚本要在自己的目录里跑（cd "$dir"），换执行目录可能改行为。
-  if head -c 512 "$dir/panel_install.sh" | grep -qiE '<!DOCTYPE|<html|404: Not Found|AccessDenied'; then
-    err "下载内容是 HTML 错误页，不是脚本，拒绝执行"
-    rm -rf "$dir"; return 1
-  fi
-  if ! grep -qF -- 'REPO="kure29/flyx"' "$dir/panel_install.sh"; then
-    err "下载内容缺少标志行 REPO=\"kure29/flyx\"，不是 Flyx 安装脚本，拒绝执行"
-    rm -rf "$dir"; return 1
-  fi
-  bash -n "$dir/panel_install.sh" 2>/dev/null || { err "语法检查不通过，拒绝执行"; rm -rf "$dir"; return 1; }
-  chmod 755 "$dir/panel_install.sh" || { rm -rf "$dir"; return 1; }
-  ok "已下载 $(wc -c < "$dir/panel_install.sh") 字节"
-
-  step "执行 Flyx 面板安装"
-  dim "交互式操作请按提示直接输入；Ctrl+C 可中断"
-  hr
-  if [ "$HAVE_TTY" = 1 ]; then
-    ( cd "$dir" && bash ./panel_install.sh ) < /dev/tty || rc=$?
-  else
-    warn "无 tty：安装脚本以非交互方式运行"
-    ( cd "$dir" && bash ./panel_install.sh ) < /dev/null || rc=$?
-  fi
-  # 上游若把文件装在当前目录相对路径下，删目录会一并删掉；有额外文件就保留并告知
-  if [ "$(find "$dir" -mindepth 1 ! -name panel_install.sh 2>/dev/null | head -1)" ]; then
-    warn "安装目录里有额外文件，已保留：$dir（确认无用后手动删除）"
-  else
-    rm -rf "$dir"
-  fi
-  hr
-  if [ "$rc" = 0 ]; then
-    ok "Flyx 面板安装脚本执行完成"
-    dim "  面板地址 / 端口以安装脚本输出为准"
-  else
-    warn "安装脚本退出码：$rc"
-  fi
-  return "$rc"
-}
-
 act_miaomiaowux() {
   step "妙妙屋X 主控安装 —— 一键安装脚本"
   info "仓库：https://github.com/iluobei/miaomiaowuX"
@@ -3979,7 +3915,7 @@ banner() {
   if [ -f "$INSTALL_PATH" ]; then
     qc_state="${GREEN}●${NC} ${CMD_NAME} 已安装"
   else
-    qc_state="${MUTED}○ ${CMD_NAME} 未安装（选 17 安装）${NC}"
+    qc_state="${MUTED}○ ${CMD_NAME} 未安装（选 16 安装）${NC}"
   fi
   local host kern
   host="$(hostname)"; kern="$(uname -r | sed 's/[-+].*//')"
@@ -4004,7 +3940,7 @@ _pair() {
   local cols; cols="$(term_cols)"
   if [ "$cols" -ge 64 ] && [ -n "$n2" ]; then
     local pad=$((28 - 6 - w1)); [ "$pad" -lt 2 ] && pad=2
-    if [ "$n1" = "18" ]; then
+    if [ "$n1" = "17" ]; then
       printf '  %s%s%2s%s  %s%s%s%*s%s%s%2s%s  %s%s%s\n' \
         "$RED" "$BOLD" "$n1" "$NC" "$RED" "$t1" "$NC" "$pad" '' \
         "$MUTED" "$BOLD" "$n2" "$NC" "$MUTED" "$t2" "$NC"
@@ -4014,7 +3950,7 @@ _pair() {
         "$color" "$BOLD" "$n2" "$NC" "$t2"
     fi
   else
-    if [ "$n1" = "18" ]; then
+    if [ "$n1" = "17" ]; then
       printf '  %s%s%2s%s  %s%s%s\n' "$RED" "$BOLD" "$n1" "$NC" "$RED" "$t1" "$NC"
     else
       printf '  %s%s%2s%s  %s\n' "$color" "$BOLD" "$n1" "$NC" "$t1"
@@ -4036,15 +3972,14 @@ menu() {
   grp "安全与网络" "$C2" 10
   _pair "$C2" 5 "SSH 加固" 8 6 "IPv6 管理"
   grp "面板与代理" "$C3" 10
-  _pair "$C3" 7 "Docker 安装" 11 8 "Flyx 面板"
-  _pair "$C3" 9 "DStatus 面板安装" 16 10 "妙妙屋X 安装"
-  _pair "$C3" 11 "Komari Lite" 11
+  _pair "$C3" 7 "Docker 安装" 11 8 "DStatus 面板安装"
+  _pair "$C3" 9 "妙妙屋X 安装" 12 10 "Komari Lite"
   grp "测评" "$C4" 4
-  _pair "$C4" 12 "NodeQuality" 11 13 "TcpQuality"
-  _pair "$C4" 14 "iperf3 服务端" 13 15 "Speedtest 测速"
+  _pair "$C4" 11 "NodeQuality" 11 12 "TcpQuality"
+  _pair "$C4" 13 "iperf3 服务端" 13 14 "Speedtest 测速"
   grp "系统" "$C5" 4
-  _pair "$C5" 16 "系统状态汇总" 12 17 "qc 快捷命令"
-  _pair "$C5" 18 "重装系统 DD ⚠" 13 0 "退出"
+  _pair "$C5" 15 "系统状态汇总" 12 16 "qc 快捷命令"
+  _pair "$C5" 17 "重装系统 DD ⚠" 13 0 "退出"
   echo
   hr
 }
@@ -4054,7 +3989,7 @@ main() {
   while true; do
     banner
     menu
-    if ! ask "  ${C1}❯${NC} ${BOLD}请输入选项${NC} ${MUTED}[0-18]${NC} " choice; then
+    if ! ask "  ${C1}❯${NC} ${BOLD}请输入选项${NC} ${MUTED}[0-17]${NC} " choice; then
       if [ "${_INTERRUPTED:-0}" = 1 ]; then printf '\n  %s已中断，退出%s\n\n' "$CYAN" "$NC"; exit 130; fi
       printf '\n  %s输入结束，退出%s\n\n' "$CYAN" "$NC"; exit 0
     fi
@@ -4068,17 +4003,16 @@ main() {
       5)  act_keysh ;;
       6)  act_ipv6 ;;
       7)  act_docker ;;
-      8) act_flyx ;;
-      9) act_dstatus ;;
-      10) act_miaomiaowux ;;
-      11) act_lite ;;
-      12) act_nodequality ;;
-      13) act_tcpquality ;;
-      14) act_iperf3 ;;
-      15) act_speedtest ;;
-      16) act_status ;;
-      17) act_qc_menu ;;
-      18) act_reinstall ;;
+      8)  act_dstatus ;;
+      9)  act_miaomiaowux ;;
+      10) act_lite ;;
+      11) act_nodequality ;;
+      12) act_tcpquality ;;
+      13) act_iperf3 ;;
+      14) act_speedtest ;;
+      15) act_status ;;
+      16) act_qc_menu ;;
+      17) act_reinstall ;;
 
       0|q|Q|quit|exit) printf '\n  %s再见%s\n\n' "$CYAN" "$NC"; exit 0 ;;
       "") continue ;;
@@ -4116,7 +4050,6 @@ VPS 常用工具箱
   speedtest     Speedtest 测速（Ookla 官方 CLI，安装/测速/卸载）
   warp          WARP (warp-go) —— 给纯 IPv6 机器加 IPv4 出口
   ipv6          IPv6 管理 —— 临时/永久禁用或恢复
-  flyx          Flyx 面板 —— 一键安装脚本（kure29/flyx）
   mmwx          妙妙屋X 主控安装（一键安装脚本）
   docker        安装 Docker（官方脚本）
   qc            安装/卸载 qc 快捷命令
@@ -4164,7 +4097,6 @@ case "${1:-}" in
   speedtest|st)           act_speedtest ;;
   warp|warpgo|warp-go)    act_warpgo ;;
   ipv6|ipv6mgr)           act_ipv6 ;;
-  flyx|flyxpanel)         act_flyx ;;
   mmwx|miaomiaowux)       act_miaomiaowux ;;
   docker|dockerd)         act_docker ;;
   qc|cmd)                 act_qc_menu ;;
