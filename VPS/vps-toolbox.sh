@@ -25,7 +25,7 @@ export PATH
 umask 022
 hash -r 2>/dev/null || true
 
-VERSION="3.69"
+VERSION="3.70"
 
 # 安装后的命令名
 CMD_NAME="qc"
@@ -2401,13 +2401,61 @@ _ipv6_snapshot() {  # _ipv6_snapshot <文件>
   return 0
 }
 _ipv6_restore_snapshot() {  # _ipv6_restore_snapshot <文件>
-  local f="$1" i v rc=0
+  # 按快照逐项写回原值（原来是 1 的恢复成 1，不强制启用）；
+  # 快照顺序 all/default 在前、接口在后，避免 all 写回传播覆盖接口原值。
+  # 禁用期间新建的接口不在快照里，按快照 default 原值处理。
+  local f="$1" i v rc=0 listed=" " defv=""
   [ -f "$f" ] || return 1
   while IFS='=' read -r i v; do
-    [ -n "$i" ] || continue
+    case "$i" in ''|'#'*) continue ;; esac
+    listed="$listed$i "
+    [ "$i" = "default" ] && defv="$v"
     _ipv6_set "$i" "$v" || rc=1
   done < "$f"
+  if [ -n "$defv" ]; then
+    for i in $(_ipv6_all_ifs); do
+      case "$listed" in *" $i "*) ;; *) _ipv6_set "$i" "$defv" || rc=1 ;; esac
+    done
+  fi
   return "$rc"
+}
+# 校验当前值与快照逐项一致；不一致的项打印到 stdout 并返回非 0
+_ipv6_verify_snapshot() {  # _ipv6_verify_snapshot <文件>
+  local f="$1" i v cur diff=""
+  [ -f "$f" ] || return 1
+  while IFS='=' read -r i v; do
+    case "$i" in ''|'#'*) continue ;; esac
+    cur="$(_ipv6_get "$i")"
+    [ "$cur" = "$v" ] || diff="${diff}${i}: 快照=${v} 当前=${cur:-无此接口}
+"
+  done < "$f"
+  printf '%s' "$diff"
+  [ -z "$diff" ]
+}
+# 刷新快照：每次禁用都重新拍；但已处于禁用状态且旧快照还在时保留旧的，
+# 否则会把已禁用的 1 覆盖进快照，恢复就回不去了
+_ipv6_snapshot_refresh() {  # _ipv6_snapshot_refresh <文件>
+  local f="$1"
+  IPV6_SNAP_REFRESHED=0
+  if [ -f "$f" ] && _ipv6_is_disabled; then
+    dim "  当前已是禁用状态，保留原快照：$f"
+    return 0
+  fi
+  _ipv6_snapshot "$f" || return 1
+  IPV6_SNAP_REFRESHED=1
+  return 0
+}
+# 恢复成功后清理本工具的状态文件，让文件数量回到禁用前
+_ipv6_cleanup_state() {
+  rm -f /var/lib/vps-toolbox/ipv6-runtime-snapshot \
+        /var/lib/vps-toolbox/ipv6-state.bak \
+        /var/lib/vps-toolbox/ipv6-rollback.sh \
+        /var/lib/vps-toolbox/ipv6-rollback.pid \
+        /var/lib/vps-toolbox/ipv6-service-state
+  if [ "${IPV6_STATIC_DECLINED:-0}" != 1 ]; then
+    rm -rf /var/lib/vps-toolbox/ifupdown
+  fi
+  rmdir /var/lib/vps-toolbox 2>/dev/null || true
 }
 _ipv6_has_ipv4_default() {
   ip -4 route show default 2>/dev/null | grep -q '^default'
@@ -2424,17 +2472,42 @@ _ipv6_schedule_rollback() {
   mkdir -p /var/lib/vps-toolbox || return 1
   cat > "$script" <<'RB_EOF'
 #!/bin/sh
+# 5 分钟自动恢复：按快照逐项写回禁用前原值，并清掉本工具的文件
 sleep 300
-for d in /sys/class/net/*; do
-  n=${d##*/}
-  printf '0' > "/proc/sys/net/ipv6/conf/$n/disable_ipv6" 2>/dev/null || true
+restored=0
+for snap in /var/lib/vps-toolbox/ipv6-state.bak /var/lib/vps-toolbox/ipv6-runtime-snapshot; do
+  [ -f "$snap" ] || continue
+  while IFS='=' read -r i v; do
+    case "$i" in ''|'#'*) continue ;; esac
+    printf '%s' "$v" > "/proc/sys/net/ipv6/conf/$i/disable_ipv6" 2>/dev/null || true
+  done < "$snap"
+  restored=1
+  break
 done
-printf '0' > /proc/sys/net/ipv6/conf/all/disable_ipv6 2>/dev/null || true
-printf '0' > /proc/sys/net/ipv6/conf/default/disable_ipv6 2>/dev/null || true
+if [ "$restored" = 0 ]; then
+  for d in /sys/class/net/*; do
+    n=${d##*/}
+    printf '0' > "/proc/sys/net/ipv6/conf/$n/disable_ipv6" 2>/dev/null || true
+  done
+  printf '0' > /proc/sys/net/ipv6/conf/all/disable_ipv6 2>/dev/null || true
+  printf '0' > /proc/sys/net/ipv6/conf/default/disable_ipv6 2>/dev/null || true
+fi
 rm -f /etc/sysctl.d/99-disable-ipv6.conf
+[ -f /etc/sysctl.d/99-disable-ipv6.conf.bak-vpstoolbox ] && mv -f /etc/sysctl.d/99-disable-ipv6.conf.bak-vpstoolbox /etc/sysctl.d/99-disable-ipv6.conf
 systemctl disable --now disable-ipv6.service >/dev/null 2>&1 || true
-rm -f /etc/systemd/system/disable-ipv6.service /usr/local/libexec/disable-ipv6.sh
+grep -q 'vps-toolbox' /etc/systemd/system/disable-ipv6.service 2>/dev/null && rm -f /etc/systemd/system/disable-ipv6.service
+[ -f /etc/systemd/system/disable-ipv6.service.bak-vpstoolbox ] && mv -f /etc/systemd/system/disable-ipv6.service.bak-vpstoolbox /etc/systemd/system/disable-ipv6.service
+grep -q '由 vps-toolbox 生成' /usr/local/libexec/disable-ipv6.sh 2>/dev/null && rm -f /usr/local/libexec/disable-ipv6.sh
+[ -f /usr/local/libexec/disable-ipv6.sh.bak-vpstoolbox ] && mv -f /usr/local/libexec/disable-ipv6.sh.bak-vpstoolbox /usr/local/libexec/disable-ipv6.sh
 systemctl daemon-reload >/dev/null 2>&1 || true
+for f in /etc/network/interfaces /etc/network/interfaces.d/*; do
+  [ -f "$f" ] && sed -i 's/^#vpstoolbox-ipv6# //' "$f" 2>/dev/null || true
+done
+rm -rf /var/lib/vps-toolbox/ifupdown
+rm -f /var/lib/vps-toolbox/ipv6-state.bak /var/lib/vps-toolbox/ipv6-runtime-snapshot \
+      /var/lib/vps-toolbox/ipv6-rollback.pid /var/lib/vps-toolbox/ipv6-service-state \
+      /var/lib/vps-toolbox/ipv6-rollback.sh
+rmdir /var/lib/vps-toolbox 2>/dev/null || true
 RB_EOF
   chmod 700 "$script" || return 1
   nohup "$script" >/dev/null 2>&1 &
@@ -2446,7 +2519,7 @@ _ipv6_cancel_rollback() {
   [ -f "$pidf" ] || return 0
   pid="$(cat "$pidf" 2>/dev/null)"
   case "$pid" in ''|*[!0-9]*) ;; *) kill "$pid" 2>/dev/null || true ;; esac
-  rm -f "$pidf"
+  rm -f "$pidf" /var/lib/vps-toolbox/ipv6-rollback.sh
 }
 _ipv6_disable_guard() {  # $1=临时/永久
   if _ipv6_ssh_via_v6 || ! _ipv6_has_ipv4_default; then
@@ -2603,7 +2676,7 @@ _ipv6_disable_runtime() {
   _IPV6_RISKY=0
   _ipv6_disable_guard "临时" || return 0
   local snap=/var/lib/vps-toolbox/ipv6-runtime-snapshot
-  _ipv6_snapshot "$snap" || { err "快照当前状态失败，已中止"; return 1; }
+  _ipv6_snapshot_refresh "$snap" || { err "快照当前状态失败，已中止"; return 1; }
   _ipv6_set all 1; _ipv6_set default 1
   local bad
   bad="$(_ipv6_apply 1)" || true
@@ -2616,6 +2689,7 @@ _ipv6_disable_runtime() {
   fi
   err "仍有接口没禁掉：${bad:-未知}，正在按快照回滚..."
   _ipv6_restore_snapshot "$snap"
+  [ "${IPV6_SNAP_REFRESHED:-0}" = 1 ] && rm -f "$snap"
   dim "  逐个查：sysctl -a | grep 'net.ipv6.conf.*disable_ipv6'"
   return 1
 }
@@ -2656,6 +2730,8 @@ _ipv6_write_service() {
   _ipv6_write_helper || return 1
   if [ -f "$f" ] && ! grep -q 'vps-toolbox' "$f" 2>/dev/null; then
     cp -a "$f" "$f.bak-vpstoolbox" || return 1
+    mkdir -p /var/lib/vps-toolbox
+    systemctl is-enabled disable-ipv6.service 2>/dev/null > /var/lib/vps-toolbox/ipv6-service-state || echo disabled > /var/lib/vps-toolbox/ipv6-service-state
     warn "已有非本工具的 $f，已备份"
   fi
   mkdir -p /etc/systemd/system || return 1
@@ -2688,6 +2764,15 @@ _ipv6_remove_service() {
   if [ -f "$p" ] && grep -q '由 vps-toolbox 生成' "$p" 2>/dev/null; then rm -f "$p"; fi
   [ -f "$p.bak-vpstoolbox" ] && mv -f "$p.bak-vpstoolbox" "$p"
   systemctl daemon-reload >/dev/null 2>&1 || true
+  # 还原外国 service 原来的 enabled 状态
+  if [ -f /var/lib/vps-toolbox/ipv6-service-state ]; then
+    if [ "$(cat /var/lib/vps-toolbox/ipv6-service-state 2>/dev/null)" = "enabled" ]; then
+      systemctl enable disable-ipv6.service >/dev/null 2>&1 || true
+    else
+      systemctl disable disable-ipv6.service >/dev/null 2>&1 || true
+    fi
+    rm -f /var/lib/vps-toolbox/ipv6-service-state
+  fi
 }
 
 _ipv6_iface_files() {
@@ -2726,12 +2811,12 @@ _ipv6_comment_static() {
   for f in "$@"; do
     [ -f "$f" ] || continue
     bak="$bakdir/$(printf '%s' "$f" | tr '/' '_').bak"
-    if [ -f "$bak" ]; then
+    if [ -f "$bak" ] && grep -q '^#vpstoolbox-ipv6# ' "$f" 2>/dev/null; then
+      # 已是注释状态且有备份：保留原备份，不把注释后的内容覆盖进去
       dim "  已有备份，保留不动：$bak"
     else
       cp -p "$f" "$bak" || { err "备份失败：$f"; return 1; }
-      printf '%s	%s
-' "$f" "$bak" >> "$bakdir/manifest"
+      grep -qF "$f" "$bakdir/manifest" 2>/dev/null || printf '%s\t%s\n' "$f" "$bak" >> "$bakdir/manifest"
       dim "  已备份：$bak"
       IPV6_NEW_BAK_FILES="${IPV6_NEW_BAK_FILES:+$IPV6_NEW_BAK_FILES }$f"
     fi
@@ -2823,12 +2908,8 @@ _ipv6_disable_permanent() {
 
   mkdir -p /var/lib/vps-toolbox && chmod 700 /var/lib/vps-toolbox || { err "无法创建状态目录"; _ipv6_restore_new_commented; return 1; }
   local bak=/var/lib/vps-toolbox/ipv6-state.bak
-  if [ -f "$bak" ]; then
-    dim "  已有原始状态备份，保留不动：$bak"
-  else
-    _ipv6_snapshot "$bak" || { err "备份原始状态失败，已中止"; _ipv6_restore_new_commented; return 1; }
-    dim "  原始状态已备份到 $bak"
-  fi
+  _ipv6_snapshot_refresh "$bak" || { err "备份原始状态失败，已中止"; _ipv6_restore_new_commented; return 1; }
+  dim "  禁用前状态快照：$bak"
 
   if ! _ipv6_write_conf; then
     err "写入 /etc/sysctl.d/99-disable-ipv6.conf 失败，已中止（未改运行时）"
@@ -2867,6 +2948,7 @@ _ipv6_disable_permanent() {
   _ipv6_remove_service
   _ipv6_restore_snapshot "$bak"
   _ipv6_restore_new_commented
+  [ "${IPV6_SNAP_REFRESHED:-0}" = 1 ] && rm -f "$bak"
   dim "  已回滚到操作前状态"
   return 1
 }
@@ -2888,6 +2970,7 @@ _ipv6_restore_static_baks() {
   for f in $legacy; do dim "  $f.bak-ipv6 -> $f（旧版整文件备份，拷回会覆盖期间的修改）"; done
   if ! confirm "要现在恢复这些 static 段吗？"; then
     dim "  已跳过 —— 备份保留"
+    IPV6_STATIC_DECLINED=1
     return 0
   fi
   for f in $files; do
@@ -2900,7 +2983,7 @@ _ipv6_restore_static_baks() {
   for f in $legacy; do
     if cp -p "$f.bak-ipv6" "$f" 2>/dev/null; then
       ok "已拷回：$f"; IPV6_STATIC_RESTORED=1
-      dim "  旧备份保留在 $f.bak-ipv6，确认无误后可手动删除"
+      rm -f "$f.bak-ipv6"
     else
       warn "拷回失败：$f —— 备份已保留"
     fi
@@ -2910,56 +2993,76 @@ _ipv6_restore_static_baks() {
 
 _ipv6_restore() {
   _ipv6_cancel_rollback
+  IPV6_STATIC_DECLINED=0
   local has_conf=0 has_svc=0 bak=/var/lib/vps-toolbox/ipv6-state.bak
   [ -f /etc/sysctl.d/99-disable-ipv6.conf ] && has_conf=1
   [ -f /etc/systemd/system/disable-ipv6.service ] && has_svc=1
   if [ "$has_conf" = 0 ] && [ "$has_svc" = 0 ]; then
     if _ipv6_is_disabled; then
       info "IPv6 当前是禁用的，但没有永久配置 —— 可能是临时禁用（重启即恢复）"
-      if confirm "要现在立刻恢复吗？"; then
-        if [ -f /var/lib/vps-toolbox/ipv6-runtime-snapshot ]; then
-          _ipv6_restore_snapshot /var/lib/vps-toolbox/ipv6-runtime-snapshot
+      if confirm "要现在立刻恢复到禁用前状态吗？"; then
+        local snap=/var/lib/vps-toolbox/ipv6-runtime-snapshot diff=""
+        if [ -f "$snap" ]; then
+          _ipv6_restore_snapshot "$snap"
+          diff="$(_ipv6_verify_snapshot "$snap")" || true
         else
           _ipv6_set all 0; _ipv6_set default 0; _ipv6_apply 0 >/dev/null 2>&1 || true
+          _ipv6_is_enabled || diff="无快照且未完全启用"
         fi
-        if _ipv6_is_enabled; then ok "已在运行时恢复"; else warn "恢复不完全，请逐个查 sysctl"; fi
-        IPV6_STATIC_RESTORED=0
-        _ipv6_restore_static_baks
-        _ipv6_restore_hint
+        if [ -z "$diff" ]; then
+          ok "已恢复到禁用前状态（各接口值与快照逐项一致）"
+          IPV6_STATIC_RESTORED=0
+          _ipv6_restore_static_baks
+          _ipv6_cleanup_state
+          _ipv6_restore_hint
+        else
+          warn "恢复后与快照仍有差异："
+          printf '%s\n' "$diff" | sed 's/^/    /'
+          dim "  快照已保留：$snap，可重试恢复"
+        fi
       fi
     else
       dim "IPv6 本来就是启用的，无需操作"
       IPV6_STATIC_RESTORED=0
       _ipv6_restore_static_baks
+      [ "${IPV6_STATIC_DECLINED:-0}" = 1 ] || _ipv6_cleanup_state
     fi
     return 0
   fi
   # 同名外国配置不直接删
   if [ "$has_conf" = 1 ] && ! grep -q '由 vps-toolbox 生成' /etc/sysctl.d/99-disable-ipv6.conf 2>/dev/null; then
     warn "/etc/sysctl.d/99-disable-ipv6.conf 不是本工具生成的"
-    confirm_explicit "确认删除它并恢复 IPv6？" || { info "已取消"; return 0; }
-  elif ! confirm "确认取消永久禁用并恢复 IPv6？"; then
+    confirm_explicit "确认删除它并恢复到禁用前状态？" || { info "已取消"; return 0; }
+  elif ! confirm "确认取消永久禁用并恢复到禁用前状态？"; then
     info "已取消"; return 0
   fi
   rm -f /etc/sysctl.d/99-disable-ipv6.conf
   [ -f /etc/sysctl.d/99-disable-ipv6.conf.bak-vpstoolbox ] && mv -f /etc/sysctl.d/99-disable-ipv6.conf.bak-vpstoolbox /etc/sysctl.d/99-disable-ipv6.conf
   _ipv6_remove_service
-  # 按快照恢复全部接口（含容器/VPN 接口）；无快照则固定启用
+  # 按快照逐项写回原值（原来是 1 的恢复成 1）；无快照才退回全部启用
+  local diff="" any_on=1
   if [ -f "$bak" ]; then
     _ipv6_restore_snapshot "$bak"
-    # 快照里若 all=1（旧版写坏/原本就禁用），恢复语义仍是启用，强制 all/default/物理接口为 0
-    _ipv6_set all 0; _ipv6_set default 0
-    _ipv6_apply 0 >/dev/null 2>&1 || true
+    diff="$(_ipv6_verify_snapshot "$bak")" || true
+    # 快照里物理接口全是禁用时，原本就没有地址，不提示重启网络
+    any_on=0
+    local i v
+    for i in $(_ipv6_ifs); do
+      v="$(grep "^${i}=" "$bak" 2>/dev/null | head -1 | cut -d= -f2)"
+      [ "$v" = "0" ] && any_on=1
+    done
   else
     _ipv6_set all 0; _ipv6_set default 0
     _ipv6_apply 0 >/dev/null 2>&1 || true
+    _ipv6_set lo 0
+    _ipv6_is_enabled || diff="无快照且未完全启用"
   fi
-  _ipv6_set lo 0
   echo
-  if ! _ipv6_is_enabled; then
-    warn "IPv6 仍未完全启用 —— 还有别的配置在起作用"
+  if [ -n "$diff" ]; then
+    warn "恢复后与禁用前快照仍有差异："
+    printf '%s\n' "$diff" | sed 's/^/    /'
     dim "  排查: grep -rn disable_ipv6 /etc/sysctl.conf /etc/sysctl.d/ 2>/dev/null"
-    dim "  备份已保留：$bak"
+    dim "  快照已保留：$bak"
     # 写回本工具永久配置并重新 enable，保证下次还能走恢复流程
     _ipv6_write_conf >/dev/null 2>&1 || true
     if _ipv6_write_service; then
@@ -2969,12 +3072,15 @@ _ipv6_restore() {
     dim "  已恢复本工具的永久配置，下次进菜单可重试恢复"
     return 1
   fi
-  rm -f "$bak"
-  ok "IPv6 已恢复启用"
-  dim "  注意：禁用期间新建的容器网络可能仍无 IPv6，必要时重建容器/网络"
+  ok "已恢复到禁用前状态（文件与各接口值与快照逐项一致）"
   IPV6_STATIC_RESTORED=0
   _ipv6_restore_static_baks
-  _ipv6_restore_hint
+  _ipv6_cleanup_state
+  if [ "$any_on" = 1 ]; then
+    _ipv6_restore_hint
+  else
+    dim "  禁用前物理接口本就是禁用状态，无地址属正常"
+  fi
   return 0
 }
 
@@ -3029,7 +3135,7 @@ act_ipv6() {
   echo
   mi 1 "临时禁用      ${DIM}sysctl -w，只改运行时，重启自动恢复${NC}" "$C2"
   mi 2 "永久禁用      ${DIM}写 /etc/sysctl.d/99-disable-ipv6.conf${NC}" "$C2"
-  mi 3 "取消永久禁用  ${DIM}删除配置并尽力恢复 IPv6${NC}" "$C2"
+  mi 3 "恢复到禁用前  ${DIM}按快照精确恢复文件与各接口值${NC}" "$C2"
   mi 0 "返回"
   echo
   ask "  请选择 [0-3]: " a
