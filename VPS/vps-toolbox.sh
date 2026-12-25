@@ -25,7 +25,7 @@ export PATH
 umask 022
 hash -r 2>/dev/null || true
 
-VERSION="3.75"
+VERSION="3.76"
 
 # 安装后的命令名
 CMD_NAME="qc"
@@ -182,11 +182,11 @@ confirm() {
   esac
 }
 
-# 断网 / 不可逆操作专用：不受默认 Y 影响，必须完整输入 yes 才确认；EOF 仍取消。
+# 危险操作专用：必须输入 y 确认（回车默认取消，防误触）；EOF 仍取消。
 confirm_explicit() {
   local a
-  ask "  ${YELLOW}$1（请输入 yes 确认）: ${NC}" a || return 1
-  [ "$a" = "yes" ] && return 0
+  ask "  ${YELLOW}$1（请输入 y 确认）: ${NC}" a || return 1
+  case "$a" in [yY]|[yY][eE][sS]) return 0 ;; esac
   return 1
 }
 
@@ -1243,7 +1243,7 @@ _ssh_f2b_install() {
 
 _ssh_f2b_uninstall() {
   step "卸载 Fail2Ban"
-  if ! confirm_explicit "确认卸载 Fail2Ban？请输入 yes"; then
+  if ! confirm_explicit "确认卸载 Fail2Ban？"; then
     warn "已取消"; return 0
   fi
   _ssh_f2b_purge_quiet ask
@@ -1702,7 +1702,7 @@ _ssh_keys_menu() {
       ;;
     4)
       [ "$n" -eq 0 ] && { warn "没有可清空的公钥"; return 0; }
-      if confirm_explicit "确认清空全部公钥？清空后可能再也无法登录（请输入 yes）"; then
+      if confirm_explicit "确认清空全部公钥？清空后可能再也无法登录"; then
         if : > "$_SSH_AUTH" && chmod 600 "$_SSH_AUTH"; then ok "已清空全部公钥"
         else err "清空失败"; fi
       fi
@@ -1917,7 +1917,7 @@ _ssh_key_del_toolmark() {
   [ -z "$marked" ] && marked=0
   [ "${marked:-0}" -eq 0 ] && { warn "没有发现本工具导入的公钥"; return 0; }
   warn "将删除 $marked 把带本工具标记的公钥（其余公钥保留）"
-  if ! confirm_explicit "确认删除？请输入 yes"; then warn "已取消"; return 0; fi
+  if ! confirm_explicit "确认删除？"; then warn "已取消"; return 0; fi
   tmp=$(mktemp) || return 1
   grep -vE '\[[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2}\|[^]]+\][[:space:]]*$' "$auth" > "$tmp" || true
   removed=$(( $(wc -l < "$auth") - $(wc -l < "$tmp") ))
