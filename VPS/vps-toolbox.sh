@@ -25,7 +25,7 @@ export PATH
 umask 022
 hash -r 2>/dev/null || true
 
-VERSION="3.73"
+VERSION="3.74"
 
 # 安装后的命令名
 CMD_NAME="qc"
@@ -596,6 +596,9 @@ BBR_CMD_EOF
 act_net_tune() {
   step "BBR v3 优化 —— net-tcp-tune"
   info "Eric86777/vps-tcp-tune 主脚本，带完整交互菜单"
+  info "将安装 bbr 快捷命令并进入上游调优菜单"
+  echo
+  if ! confirm_explicit "确认安装 bbr 快捷命令并进入调优菜单？"; then warn "已取消"; return 0; fi
   echo
 
   # 先确保 bbr 命令存在，否则用户装完敲 bbr 会 command not found；
