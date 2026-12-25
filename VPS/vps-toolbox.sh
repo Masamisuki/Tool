@@ -25,7 +25,7 @@ export PATH
 umask 022
 hash -r 2>/dev/null || true
 
-VERSION="3.74"
+VERSION="3.75"
 
 # 安装后的命令名
 CMD_NAME="qc"
@@ -33,7 +33,6 @@ INSTALL_PATH="/usr/local/bin/${CMD_NAME}"
 
 
 # BBR / TCP 调优（Eric86777/vps-tcp-tune）
-NET_TUNE_URL="https://raw.githubusercontent.com/Eric86777/vps-tcp-tune/refs/heads/main/net-tcp-tune.sh"
 
 
 # WARP (warp-go) —— fscarmen/warp，纯用户态实现，专治「纯 IPv6 机器没有 IPv4」
@@ -59,7 +58,6 @@ SELF_URLS=(
 # 不能防上游仓库本身被投毒（真要防那一层得 pin commit SHA）。
 # key 是 run_remote 的第一个参数（显示名）；新增远程脚本时记得在这里补一行。
 declare -A REMOTE_MARKERS=(
-  ["net-tcp-tune"]="net-tcp-tune.log"
   ["tcpfit"]="单机 TCP 调优代理"
   ["warp-go.sh"]="trap cleanup_resources EXIT INT TERM"
   ["install-lite.sh"]="POSIX installer for systemd Linux and OpenWrt/procd soft routers."
@@ -535,104 +533,6 @@ act_bootstrap() {
   fi
   ok "基础初始化完成"
   return 0
-}
-
-# 把 bbr 装成 /usr/local/bin/bbr 真实命令。
-# 官方做法是往 ~/.bashrc 写 alias，但 alias 必须 source 或重连 SSH 才生效，
-# 所以这里额外落一个可执行文件：任何 shell、任何时刻敲 bbr 都能用。
-install_bbr_cmd() {
-  local dst="/usr/local/bin/bbr" tmp
-  mkdir -p /usr/local/bin 2>/dev/null || { err "无法创建 /usr/local/bin"; return 1; }
-  # 已有非本工具的 bbr（或软链）：先备份/移除链接本身，绝不跟随软链截断目标
-  if [ -L "$dst" ]; then
-    warn "$dst 是符号链接，将替换链接本身（不改链接目标）"
-  elif [ -e "$dst" ] && ! grep -qF -- 'net-tcp-tune.log' "$dst" 2>/dev/null; then
-    local bak="$dst.bak-$(date +%Y%m%d-%H%M%S)"
-    cp -a "$dst" "$bak" 2>/dev/null && warn "已有非本工具的 bbr，已备份到 $bak" \
-      || { err "备份已有 $dst 失败，拒绝覆盖"; return 1; }
-  fi
-  tmp="$(mktemp /usr/local/bin/.bbr.XXXXXX)" || { err "无法创建临时文件"; return 1; }
-  cat > "$tmp" <<'BBR_CMD_EOF'
-#!/usr/bin/env bash
-# bbr —— net-tcp-tune 快捷入口（由 vps-toolbox 安装）
-# 等价于官方别名：
-#   alias bbr="bash <(curl -q -fsSL ".../net-tcp-tune.sh?$(date +%s)")"
-set -uo pipefail
-URL="https://raw.githubusercontent.com/Eric86777/vps-tcp-tune/refs/heads/main/net-tcp-tune.sh?$(date +%s)"
-TMP="$(mktemp "${TMPDIR:-/tmp}/net-tcp-tune.XXXXXX.sh")"
-# Ctrl+C / 中断时也要删掉临时脚本，不在 /tmp 留残留
-trap 'rm -f "$TMP"' EXIT
-trap 'rm -f "$TMP"; exit 130' INT TERM
-if command -v curl >/dev/null 2>&1; then
-  curl -q -fsSL --proto '=https' --proto-redir '=https' --connect-timeout 20 --max-time 120 --max-filesize 20971520 --retry 2 -o "$TMP" -- "$URL" || { echo "下载 net-tcp-tune.sh 失败" >&2; rm -f "$TMP"; exit 1; }
-elif command -v wget >/dev/null 2>&1; then
-  wget --no-config --https-only -q -T 20 -t 2 -O "$TMP" -- "$URL" || { echo "下载 net-tcp-tune.sh 失败" >&2; rm -f "$TMP"; exit 1; }
-else
-  echo "需要 curl 或 wget，请先在工具箱里执行「1. 安装基础依赖」" >&2
-  exit 1
-fi
-[ -s "$TMP" ] || { echo "下载内容为空" >&2; rm -f "$TMP"; exit 1; }
-if head -c 512 "$TMP" | grep -qiE '<!DOCTYPE|<html|404: Not Found|AccessDenied'; then
-  echo "下载内容是 HTML 错误页，不是脚本，拒绝执行" >&2; rm -f "$TMP"; exit 1
-fi
-if ! grep -qF -- 'net-tcp-tune.log' "$TMP"; then
-  echo "内容校验失败：下载到的不是 net-tcp-tune.sh（缺少标志行），拒绝执行" >&2; rm -f "$TMP"; exit 1
-fi
-bash -n "$TMP" 2>/dev/null || { echo "语法检查不通过，拒绝执行" >&2; rm -f "$TMP"; exit 1; }
-bash "$TMP"
-rc=$?
-rm -f "$TMP"
-exit $rc
-BBR_CMD_EOF
-  if [ ! -s "$tmp" ] || ! bash -n "$tmp" 2>/dev/null; then
-    rm -f "$tmp"; err "bbr 命令生成失败"; return 1
-  fi
-  chmod 755 "$tmp" || { rm -f "$tmp"; err "chmod 失败"; return 1; }
-  mv -f "$tmp" "$dst" || { rm -f "$tmp"; err "写入 $dst 失败"; return 1; }
-  hash -r 2>/dev/null || true
-  return 0
-}
-
-act_net_tune() {
-  step "BBR v3 优化 —— net-tcp-tune"
-  info "Eric86777/vps-tcp-tune 主脚本，带完整交互菜单"
-  info "将安装 bbr 快捷命令并进入上游调优菜单"
-  echo
-  if ! confirm_explicit "确认安装 bbr 快捷命令并进入调优菜单？"; then warn "已取消"; return 0; fi
-  echo
-
-  # 先确保 bbr 命令存在，否则用户装完敲 bbr 会 command not found；
-  # 旧版 bbr 没有内容校验，检测到就重装。
-  local bbr_ok=0
-  if command -v bbr >/dev/null 2>&1 && grep -qF -- 'net-tcp-tune.log' "$(command -v bbr)" 2>/dev/null; then
-    bbr_ok=1
-  fi
-  if [ "$bbr_ok" = 1 ] && [ "$(command -v bbr)" != "/usr/local/bin/bbr" ]; then
-    warn "PATH 中更靠前的 bbr 是 $(command -v bbr)，敲 bbr 跑的不是本工具装的那个"
-  fi
-  if [ "$bbr_ok" = 1 ]; then
-    ok "bbr 命令已就绪：$(command -v bbr)"
-  else
-    if command -v bbr >/dev/null 2>&1; then info "bbr 命令是旧版（无内容校验），正在更新 ..."
-    else info "先安装 bbr 快捷命令 ..."; fi
-    if install_bbr_cmd; then
-      ok "已安装 /usr/local/bin/bbr"
-      dim "任何 shell 直接敲 bbr 即可，不需要 source"
-    else
-      warn "bbr 命令安装失败，但下面仍会直接运行调优脚本"
-    fi
-  fi
-  echo
-
-  local rc=0
-  run_remote "net-tcp-tune" "${NET_TUNE_URL}?$(date +%s)" bash || rc=$?
-  echo
-  if [ "$rc" -eq 0 ]; then
-    info "以后随时输入 ${BOLD}bbr${NC} 即可再次打开调优菜单"
-  else
-    warn "调优脚本未成功完成（退出码 $rc）"
-  fi
-  return "$rc"
 }
 
 act_tcpfit() {
@@ -4052,7 +3952,7 @@ banner() {
   if [ -f "$INSTALL_PATH" ]; then
     qc_state="${GREEN}●${NC} ${CMD_NAME} 已安装"
   else
-    qc_state="${MUTED}○ ${CMD_NAME} 未安装（选 16 安装）${NC}"
+    qc_state="${MUTED}○ ${CMD_NAME} 未安装（选 15 安装）${NC}"
   fi
   local host kern
   host="$(hostname)"; kern="$(uname -r | sed 's/[-+].*//')"
@@ -4077,7 +3977,7 @@ _pair() {
   local cols; cols="$(term_cols)"
   if [ "$cols" -ge 64 ] && [ -n "$n2" ]; then
     local pad=$((28 - 6 - w1)); [ "$pad" -lt 2 ] && pad=2
-    if [ "$n1" = "17" ]; then
+    if [ "$n1" = "16" ]; then
       printf '  %s%s%2s%s  %s%s%s%*s%s%s%2s%s  %s%s%s\n' \
         "$RED" "$BOLD" "$n1" "$NC" "$RED" "$t1" "$NC" "$pad" '' \
         "$MUTED" "$BOLD" "$n2" "$NC" "$MUTED" "$t2" "$NC"
@@ -4087,7 +3987,7 @@ _pair() {
         "$color" "$BOLD" "$n2" "$NC" "$t2"
     fi
   else
-    if [ "$n1" = "17" ]; then
+    if [ "$n1" = "16" ]; then
       printf '  %s%s%2s%s  %s%s%s\n' "$RED" "$BOLD" "$n1" "$NC" "$RED" "$t1" "$NC"
     else
       printf '  %s%s%2s%s  %s\n' "$color" "$BOLD" "$n1" "$NC" "$t1"
@@ -4104,19 +4004,19 @@ _pair() {
 
 menu() {
   grp "基础与调优" "$C1" 10
-  _pair "$C1" 1 "一键基础初始化" 14 2 "BBR v3 优化脚本"
-  _pair "$C1" 3 "BBRv3 内核" 10 4 "TCP 调优"
+  _pair "$C1" 1 "一键基础初始化" 14 2 "BBRv3 内核"
+  _pair "$C1" 3 "TCP 调优" 10 "" ""
   grp "安全与网络" "$C2" 10
-  _pair "$C2" 5 "SSH 加固" 8 6 "IPv6 管理"
+  _pair "$C2" 4 "SSH 加固" 8 5 "IPv6 管理"
   grp "面板与代理" "$C3" 10
-  _pair "$C3" 7 "Docker 安装" 11 8 "DStatus 面板安装"
-  _pair "$C3" 9 "妙妙屋X 安装" 12 10 "Komari Lite"
+  _pair "$C3" 6 "Docker 安装" 11 7 "DStatus 面板安装"
+  _pair "$C3" 8 "妙妙屋X 安装" 12 9 "Komari Lite"
   grp "测评" "$C4" 4
-  _pair "$C4" 11 "NodeQuality" 11 12 "TcpQuality"
-  _pair "$C4" 13 "iperf3 服务端" 13 14 "Speedtest 测速"
+  _pair "$C4" 10 "NodeQuality" 11 11 "TcpQuality"
+  _pair "$C4" 12 "iperf3 服务端" 13 13 "Speedtest 测速"
   grp "系统" "$C5" 4
-  _pair "$C5" 15 "系统状态汇总" 12 16 "qc 快捷命令"
-  _pair "$C5" 17 "重装系统 DD ⚠" 13 0 "退出"
+  _pair "$C5" 14 "系统状态汇总" 12 15 "qc 快捷命令"
+  _pair "$C5" 16 "重装系统 DD ⚠" 13 0 "退出"
   echo
   hr
 }
@@ -4126,7 +4026,7 @@ main() {
   while true; do
     banner
     menu
-    if ! ask "  ${C1}❯${NC} ${BOLD}请输入选项${NC} ${MUTED}[0-17]${NC} " choice; then
+    if ! ask "  ${C1}❯${NC} ${BOLD}请输入选项${NC} ${MUTED}[0-16]${NC} " choice; then
       if [ "${_INTERRUPTED:-0}" = 1 ]; then printf '\n  %s已中断，退出%s\n\n' "$CYAN" "$NC"; exit 130; fi
       printf '\n  %s输入结束，退出%s\n\n' "$CYAN" "$NC"; exit 0
     fi
@@ -4134,22 +4034,21 @@ main() {
     case "$choice" in ''|*[!0-9]*) ;; *) choice=$((10#$choice)) ;; esac
     case "${choice:-}" in
       1)  act_bootstrap ;;
-      2)  act_net_tune ;;
-      3)  act_bbrv3 ;;
-      4)  act_tcpfit ;;
-      5)  act_keysh ;;
-      6)  act_ipv6 ;;
-      7)  act_docker ;;
-      8)  act_dstatus ;;
-      9)  act_miaomiaowux ;;
-      10) act_lite ;;
-      11) act_nodequality ;;
-      12) act_tcpquality ;;
-      13) act_iperf3 ;;
-      14) act_speedtest ;;
-      15) act_status ;;
-      16) act_qc_menu ;;
-      17) act_reinstall ;;
+      2)  act_bbrv3 ;;
+      3)  act_tcpfit ;;
+      4)  act_keysh ;;
+      5)  act_ipv6 ;;
+      6)  act_docker ;;
+      7)  act_dstatus ;;
+      8)  act_miaomiaowux ;;
+      9)  act_lite ;;
+      10) act_nodequality ;;
+      11) act_tcpquality ;;
+      12) act_iperf3 ;;
+      13) act_speedtest ;;
+      14) act_status ;;
+      15) act_qc_menu ;;
+      16) act_reinstall ;;
 
       0|q|Q|quit|exit) printf '\n  %s再见%s\n\n' "$CYAN" "$NC"; exit 0 ;;
       "") continue ;;
@@ -4175,7 +4074,6 @@ VPS 常用工具箱
 命令:
   status        查看系统状态汇总
   bootstrap     一键基础初始化（依赖 + 时区 + journald 日志）
-  tunenet       net-tcp-tune 调优
   tcpfit        tcpfit 调优
   bbrv3         BBRv3 内核（byJoey/Actions-bbr-v3，装内核）
   key           SSH 加固（内置：密钥/密码开关/Fail2Ban/改端口）
@@ -4222,7 +4120,6 @@ case "${1:-}" in
   ""|-m|--menu|menu)      main ;;
   status)                 act_status ;;
   bootstrap|init)         act_bootstrap ;;
-  tunenet|bbr)            act_net_tune ;;
   tcpfit)                 act_tcpfit ;;
   bbrv3|bbr3|kernel)      act_bbrv3 ;;
   key|key.sh)             act_keysh ;;
