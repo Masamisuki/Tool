@@ -25,7 +25,7 @@ export PATH
 umask 022
 hash -r 2>/dev/null || true
 
-VERSION="3.71"
+VERSION="3.72"
 
 # 安装后的命令名
 CMD_NAME="qc"
@@ -767,6 +767,8 @@ _ssh_backup_configs() {
   chmod 700 "$_SSH_STATE_DIR" "$_SSH_BACKUP_DIR" 2>/dev/null || true
   [ -f "$_SSH_MAIN" ] && { cp -a "$_SSH_MAIN" "$_SSH_BACKUP_DIR/sshd_config" || return 1; }
   while IFS= read -r f; do
+    # 无 drop-in 时 heredoc 仍有一空行，跳过（否则 cp 空路径报错）
+    [ -n "$f" ] || continue
     base="$(basename "$f")"
     cp -a "$f" "$_SSH_BACKUP_DIR/dropins/$base" || return 1
     printf '%s\n' "$base" >> "$_SSH_BACKUP_DIR/dropins.list"
@@ -781,7 +783,8 @@ _ssh_restore_backup() {
   [ -f "$dir/sshd_config" ] && { cp -a "$dir/sshd_config" "$_SSH_MAIN" || return 1; }
   if [ -f "$dir/dropins.list" ]; then
     while IFS= read -r base; do
-      [ -n "$base" ] && cp -a "$dir/dropins/$base" "$_SSH_DIR/$base" || return 1
+      [ -n "$base" ] || continue
+      cp -a "$dir/dropins/$base" "$_SSH_DIR/$base" || return 1
     done < "$dir/dropins.list"
   fi
   # 备份后新建的本工具 drop-in 若备份里没有，删掉以真正回滚
