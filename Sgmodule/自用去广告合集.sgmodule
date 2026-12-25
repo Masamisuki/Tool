@@ -1,0 +1,44 @@
+#!name=自用去广告合集
+#!desc=去除开屏与信息流广告
+#!author=
+#!category=去广告
+#!date=2026-12-25
+
+[Body Rewrite]
+# 懂球帝开屏广告
+http-response-jq ^https?://ap\.dongdianqiu\.com/plat/v4 '.sdk = [] | .addata = []'
+
+# 懂球帝信息流广告
+http-response-jq ^https?://ap\.dongdianqiu\.com/plat/v3 '. = []'
+
+# 美团等第三方信息流广告
+http-response-jq ^https?://adx-bj-req\.anythinktech\.com/request '.data.seatbid = []'
+
+# 比赛详情页 tab：仅保留赛况/阵容
+http-response-jq ^https?://api\.dongdianqiu\.com/data/detail/match/ '.tabs.list |= map(select(.tab == "matchinfo" or .tab == "lineup")) | .tabs.tabs_default = (if .tabs.tabs_default == "matchinfo" or .tabs.tabs_default == "lineup" then .tabs.tabs_default else "matchinfo" end)'
+
+# 下厨房开屏广告
+http-response-jq ^https?://api\.xiachufang\.com/.*/ad/lookup_hybrid_ad_by_slot_name\.json '.ads = [] | .bidding_ads = []'
+
+[Rule]
+DOMAIN-SUFFIX,pangolin-sdk-toutiao.com,REJECT
+DOMAIN-SUFFIX,pangolin-sdk-toutiao1.com,REJECT
+DOMAIN-SUFFIX,pglstatp-toutiao.com,REJECT
+DOMAIN,log-api.pangolin-sdk-toutiao.com,REJECT
+DOMAIN-SUFFIX,snssdk.com,REJECT
+DOMAIN,mon.zijieapi.com,REJECT
+DOMAIN,log.zijieapi.com,REJECT
+DOMAIN-SUFFIX,volceapplog.com,REJECT
+DOMAIN-SUFFIX,ctobsnssdk.com,REJECT
+DOMAIN,sdk.e.qq.com,REJECT
+DOMAIN,sdkquic.e.qq.com,REJECT
+DOMAIN,mi.gdt.qq.com,REJECT
+DOMAIN,v2mi.gdt.qq.com,REJECT
+DOMAIN,win.gdt.qq.com,REJECT
+DOMAIN-SUFFIX,umeng.com,REJECT
+DOMAIN-SUFFIX,umengcloud.com,REJECT
+DOMAIN-SUFFIX,statisticslinks.com,REJECT
+DOMAIN,dab.dongdianqiu.com,REJECT
+
+[MITM]
+hostname = %APPEND% ap.dongdianqiu.com, adx-bj-req.anythinktech.com, api.dongdianqiu.com, api.xiachufang.com
