@@ -25,7 +25,7 @@ export PATH
 umask 022
 hash -r 2>/dev/null || true
 
-VERSION="3.72"
+VERSION="3.73"
 
 # 安装后的命令名
 CMD_NAME="qc"
@@ -244,21 +244,16 @@ trap '_cleanup_tmp; exit 143' TERM
 HAVE_CURL=0; command -v curl >/dev/null 2>&1 && HAVE_CURL=1
 HAVE_WGET=0; command -v wget >/dev/null 2>&1 && HAVE_WGET=1
 
-fetch() {   # fetch <url> <outfile>；只允许 https，拒绝降级重定向与软链目标
+_fetch_once() {  # _fetch_once <url> <outfile>
   local url="$1" out="$2" rc=0 sz=0
-  case "$url" in
-    https://*) ;;
-    *) err "拒绝非 https 下载地址：$url"; return 1 ;;
-  esac
-  if [ -L "$out" ]; then err "下载目标是符号链接，拒绝写入：$out"; return 1; fi
   if [ "$HAVE_CURL" = 1 ]; then
     # --proto/--proto-redir 限定 https，防重定向降级到 http 明文；
     # --max-filesize 防故障/被控服务器填满磁盘；-- 防 URL 被当选项解析
     curl -q -fsSL --proto '=https' --proto-redir '=https' \
       --connect-timeout 20 --max-time 120 --max-filesize 20971520 \
-      --retry 2 --retry-delay 2 -o "$out" -- "$url" || rc=$?
+      --retry 4 --retry-delay 3 -o "$out" -- "$url" || rc=$?
   elif [ "$HAVE_WGET" = 1 ]; then
-    wget --no-config --https-only -q -T 30 -t 2 -O "$out" -- "$url" || rc=$?
+    wget --no-config --https-only -q -T 30 -t 4 -O "$out" -- "$url" || rc=$?
     if [ "$rc" -eq 0 ] && [ -f "$out" ]; then
       sz=$(wc -c < "$out" 2>/dev/null || echo 0)
       if [ "${sz:-0}" -gt 20971520 ]; then
@@ -269,6 +264,35 @@ fetch() {   # fetch <url> <outfile>；只允许 https，拒绝降级重定向与
     err "curl / wget 都没有，请先执行「1. 安装基础依赖」"
     return 1
   fi
+  return "$rc"
+}
+
+fetch() {   # fetch <url> <outfile>；只允许 https，拒绝降级重定向与软链目标
+  local url="$1" out="$2" rc=0 mirror="" rest owner repo branch path
+  case "$url" in
+    https://*) ;;
+    *) err "拒绝非 https 下载地址：$url"; return 1 ;;
+  esac
+  if [ -L "$out" ]; then err "下载目标是符号链接，拒绝写入：$out"; return 1; fi
+  _fetch_once "$url" "$out" && return 0
+  rc=$?
+  # raw.githubusercontent.com 在部分线路上会 503/重置；失败后自动换 jsDelivr 镜像重试
+  # （同一仓库同一分支内容，后续仍有 marker + 语法校验）
+  case "$url" in
+    https://raw.githubusercontent.com/*)
+      rest="${url#https://raw.githubusercontent.com/}"
+      owner="${rest%%/*}"; rest="${rest#*/}"
+      repo="${rest%%/*}"; rest="${rest#*/}"
+      branch="${rest%%/*}"; path="${rest#*/}"
+      if [ -n "$owner" ] && [ -n "$repo" ] && [ -n "$branch" ] && [ -n "$path" ] && [ "$path" != "$rest" ]; then
+        mirror="https://cdn.jsdelivr.net/gh/${owner}/${repo}@${branch}/${path}"
+        warn "直连失败，换 jsDelivr 镜像重试：$mirror"
+        rm -f "$out"
+        _fetch_once "$mirror" "$out" && return 0
+        rc=$?
+      fi
+      ;;
+  esac
   return "$rc"
 }
 
