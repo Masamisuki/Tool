@@ -25,7 +25,7 @@ export PATH
 umask 022
 hash -r 2>/dev/null || true
 
-VERSION="3.77"
+VERSION="3.78"
 
 # 安装后的命令名
 CMD_NAME="qc"
@@ -63,6 +63,7 @@ declare -A REMOTE_MARKERS=(
   ["install-lite.sh"]="POSIX installer for systemd Linux and OpenWrt/procd soft routers."
   ["NodeQuality"]="github.com/mihomoQ/NodeQuality"
   ["TcpQuality"]="ningyvu/TcpQuality"
+  ["ip-quality"]="Stance-git/ip-quality"
   ["bbrv3"]="# Managed by Actions-bbr-v3"
   ["get-docker.sh"]="Docker Engine for Linux installation script."
   ["mmwx-install"]="# 妙妙屋X - Xray 服务器管理与订阅拼车系统 安装脚本"
@@ -3101,6 +3102,14 @@ act_tcpquality() {
     bash
 }
 
+act_ipquality() {
+  step "IP 质量检测 —— Stance-git/ip-quality"
+  info "IPv4/IPv6 质量、流媒体/AI 解锁、邮局信誉检测，默认双栈并生成报告图"
+  run_remote "ip-quality" \
+    "https://raw.githubusercontent.com/Stance-git/ip-quality/main/ip.sh?$(date +%s)" \
+    bash
+}
+
 _iperf3_pidfile=/var/lib/vps-toolbox/iperf3.pid
 _iperf3_own_pid() {
   local pid
@@ -3952,7 +3961,7 @@ banner() {
   if [ -f "$INSTALL_PATH" ]; then
     qc_state="${GREEN}●${NC} ${CMD_NAME} 已安装"
   else
-    qc_state="${MUTED}○ ${CMD_NAME} 未安装（选 15 安装）${NC}"
+    qc_state="${MUTED}○ ${CMD_NAME} 未安装（选 16 安装）${NC}"
   fi
   local host kern
   host="$(hostname)"; kern="$(uname -r | sed 's/[-+].*//')"
@@ -3977,7 +3986,7 @@ _pair() {
   local cols; cols="$(term_cols)"
   if [ "$cols" -ge 64 ] && [ -n "$n2" ]; then
     local pad=$((28 - 6 - w1)); [ "$pad" -lt 2 ] && pad=2
-    if [ "$n1" = "16" ]; then
+    if [ "$n1" = "17" ]; then
       printf '  %s%s%2s%s  %s%s%s%*s%s%s%2s%s  %s%s%s\n' \
         "$RED" "$BOLD" "$n1" "$NC" "$RED" "$t1" "$NC" "$pad" '' \
         "$MUTED" "$BOLD" "$n2" "$NC" "$MUTED" "$t2" "$NC"
@@ -3987,7 +3996,7 @@ _pair() {
         "$color" "$BOLD" "$n2" "$NC" "$t2"
     fi
   else
-    if [ "$n1" = "16" ]; then
+    if [ "$n1" = "17" ]; then
       printf '  %s%s%2s%s  %s%s%s\n' "$RED" "$BOLD" "$n1" "$NC" "$RED" "$t1" "$NC"
     else
       printf '  %s%s%2s%s  %s\n' "$color" "$BOLD" "$n1" "$NC" "$t1"
@@ -4013,10 +4022,11 @@ menu() {
   _pair "$C3" 8 "妙妙屋X 安装" 12 9 "Komari Lite"
   grp "测评" "$C4" 4
   _pair "$C4" 10 "NodeQuality" 11 11 "TcpQuality"
-  _pair "$C4" 12 "iperf3 服务端" 13 13 "Speedtest 测速"
+  _pair "$C4" 12 "IP 质量检测" 11 13 "iperf3 服务端"
+  _pair "$C4" 14 "Speedtest 测速" 14 "" ""
   grp "系统" "$C5" 4
-  _pair "$C5" 14 "系统状态汇总" 12 15 "qc 快捷命令"
-  _pair "$C5" 16 "重装系统 DD ⚠" 13 0 "退出"
+  _pair "$C5" 15 "系统状态汇总" 12 16 "qc 快捷命令"
+  _pair "$C5" 17 "重装系统 DD ⚠" 13 0 "退出"
   echo
   hr
 }
@@ -4026,7 +4036,7 @@ main() {
   while true; do
     banner
     menu
-    if ! ask "  ${C1}❯${NC} ${BOLD}请输入选项${NC} ${MUTED}[0-16]${NC} " choice; then
+    if ! ask "  ${C1}❯${NC} ${BOLD}请输入选项${NC} ${MUTED}[0-17]${NC} " choice; then
       if [ "${_INTERRUPTED:-0}" = 1 ]; then printf '\n  %s已中断，退出%s\n\n' "$CYAN" "$NC"; exit 130; fi
       printf '\n  %s输入结束，退出%s\n\n' "$CYAN" "$NC"; exit 0
     fi
@@ -4044,11 +4054,12 @@ main() {
       9)  act_lite ;;
       10) act_nodequality ;;
       11) act_tcpquality ;;
-      12) act_iperf3 ;;
-      13) act_speedtest ;;
-      14) act_status ;;
-      15) act_qc_menu ;;
-      16) act_reinstall ;;
+      12) act_ipquality ;;
+      13) act_iperf3 ;;
+      14) act_speedtest ;;
+      15) act_status ;;
+      16) act_qc_menu ;;
+      17) act_reinstall ;;
 
       0|q|Q|quit|exit) printf '\n  %s再见%s\n\n' "$CYAN" "$NC"; exit 0 ;;
       "") continue ;;
@@ -4081,6 +4092,7 @@ VPS 常用工具箱
   lite          Komari Lite Agent
   nodequality   NodeQuality 测评
   tcpquality    TcpQuality 测试
+  ipquality     IP 质量与流媒体/AI 解锁检测
   iperf3        iperf3 服务端（状态 / 启动 / 停止，用完可关）
   speedtest     Speedtest 测速（Ookla 官方 CLI，安装/测速/卸载）
   warp          WARP (warp-go) —— 给纯 IPv6 机器加 IPv4 出口
@@ -4127,6 +4139,7 @@ case "${1:-}" in
   lite|komari)            act_lite ;;
   nodequality|nq)         act_nodequality ;;
   tcpquality|tq)          act_tcpquality ;;
+  ipquality|ipq)          act_ipquality ;;
   iperf3|iperf)           act_iperf3 ;;
   speedtest|st)           act_speedtest ;;
   warp|warpgo|warp-go)    act_warpgo ;;
