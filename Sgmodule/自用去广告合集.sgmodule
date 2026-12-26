@@ -40,12 +40,5 @@ DOMAIN-SUFFIX,umengcloud.com,REJECT
 DOMAIN-SUFFIX,statisticslinks.com,REJECT
 DOMAIN,dab.dongdianqiu.com,REJECT
 
-# 京东开屏/首页视频广告（vod.300hu.com）
-DOMAIN-SUFFIX,300hu.com,REJECT
-# 京东 DSP 广告投放/曝光
-DOMAIN-SUFFIX,im-x.jd.com,REJECT
-# 京东开屏全屏广告图
-URL-REGEX,^https?://m\.360buyimg\.com/mobilecms/s1125x2436_,REJECT
-
 [MITM]
 hostname = %APPEND% ap.dongdianqiu.com, adx-bj-req.anythinktech.com, api.dongdianqiu.com, api.xiachufang.com
