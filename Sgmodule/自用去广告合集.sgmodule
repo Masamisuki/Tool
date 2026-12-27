@@ -40,5 +40,27 @@ DOMAIN-SUFFIX,umengcloud.com,REJECT
 DOMAIN-SUFFIX,statisticslinks.com,REJECT
 DOMAIN,dab.dongdianqiu.com,REJECT
 
+# FotMob 自家推广与第三方广告
+URL-REGEX,^https?://pub\.fotmob\.com/prod/pub/houseads(\?|$),REJECT
+DOMAIN-SUFFIX,ads.vungle.com,REJECT
+DOMAIN-SUFFIX,smartadserver.com,REJECT
+DOMAIN-SUFFIX,doubleclick-cn.net,REJECT
+DOMAIN-SUFFIX,doubleclick.net,REJECT
+DOMAIN-SUFFIX,googlesyndication-cn.com,REJECT
+DOMAIN-SUFFIX,googlesyndication.com,REJECT
+DOMAIN-SUFFIX,adtrafficquality.google,REJECT
+DOMAIN-SUFFIX,amazon-adsystem.com,REJECT
+DOMAIN-SUFFIX,adsmoloco.com,REJECT
+DOMAIN-SUFFIX,moloco.com,REJECT
+DOMAIN-SUFFIX,inner-active.mobi,REJECT
+DOMAIN-SUFFIX,sharethrough.com,REJECT
+DOMAIN-SUFFIX,irosig.io,REJECT
+DOMAIN,media.admob.com,REJECT
+DOMAIN,www.googletagservices-cn.com,REJECT
+DOMAIN,odf.app-ads-services.com,REJECT
+DOMAIN,www.google-analytics.com,REJECT
+DOMAIN,usage.trackjs.com,REJECT
+DOMAIN,att-launches.appsflyersdk.com,REJECT
+
 [MITM]
 hostname = %APPEND% ap.dongdianqiu.com, adx-bj-req.anythinktech.com, api.dongdianqiu.com, api.xiachufang.com
