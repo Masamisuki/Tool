@@ -25,6 +25,9 @@ http-response-jq ^https?://pub\.fotmob\.com/prod/pub/houseads '. = []'
 http-response-jq ^https?://pubads\.g\.doubleclick-cn\.net/gampad/ads '.ad_networks = []'
 http-response-jq ^https?://[a-z0-9-]+\.ads\.aps\.amazon-adsystem\.com/e/msdk/ads '.ads = {}'
 
+# 汽车之家「领现金好礼」悬浮红包
+http-response-jq ^https?://mobile\.app\.autohome\.com\.cn/platform/app-ops-product-api/resource/queryresourcedatas '.result.cards |= map(if (.pagetag // "") | startswith("app_main_float") then .cells = [] else . end)'
+
 [Rule]
 DOMAIN-SUFFIX,pangolin-sdk-toutiao.com,REJECT
 DOMAIN-SUFFIX,pangolin-sdk-toutiao1.com,REJECT
@@ -65,4 +68,4 @@ DOMAIN,usage.trackjs.com,REJECT
 DOMAIN,att-launches.appsflyersdk.com,REJECT
 
 [MITM]
-hostname = %APPEND% ap.dongdianqiu.com, adx-bj-req.anythinktech.com, api.dongdianqiu.com, api.xiachufang.com, pub.fotmob.com, pubads.g.doubleclick-cn.net, mdtb-cf-1.ads.aps.amazon-adsystem.com
+hostname = %APPEND% ap.dongdianqiu.com, adx-bj-req.anythinktech.com, api.dongdianqiu.com, api.xiachufang.com, pub.fotmob.com, pubads.g.doubleclick-cn.net, mdtb-cf-1.ads.aps.amazon-adsystem.com, mobile.app.autohome.com.cn
