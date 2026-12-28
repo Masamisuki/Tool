@@ -34,6 +34,9 @@ http-response-jq ^https?://adproxy\.autohome\.com\.cn/AdvertiseService/AppHandle
 # 汽车之家信息流「精选特惠/精选优惠/新车福利购」推广卡
 http-response-jq ^https?://(?:a\.athm\.cn/)?news\.app\.autohome\.com\.cn/shouye_v10\.0\.0/news/feed '.result.adlist = [] | .result.newslist |= map(select(any(.carddata.cardinfo.taginfo[]?; (.text // "") | test("精选特惠|精选优惠|新车福利购")) | not))'
 
+# 汽车之家首页焦点图轮播位（含热点快报，全部清空）
+http-response-jq ^https?://news\.app\.autohome\.com\.cn/news_v10\.0\.0/news/indexfocusimgs '.result.components[].data |= (.focusimgs = [] | .focusimgs2 = [])'
+
 [Rule]
 DOMAIN-SUFFIX,pangolin-sdk-toutiao.com,REJECT
 DOMAIN-SUFFIX,pangolin-sdk-toutiao1.com,REJECT
