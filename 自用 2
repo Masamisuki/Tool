@@ -66,7 +66,7 @@ dns:
 proxies:
   - name: "[🇭🇰 WAWO-HK Simple] vless-tcp-xtls-vision-reality-443"
     type: vless
-    server: 2400:c620:22:1d9::a
+    server: 213.110.71.182
     port: 443
     uuid: c85bd88c-0e49-4f5d-af34-b46139f55512
     udp: true
@@ -82,7 +82,7 @@ proxies:
     client-fingerprint: chrome
   - name: "[🇯🇵 NewNB-TYO2] vless-tcp-xtls-vision-reality-443"
     type: vless
-    server: 2a14:7586:6109:1::33d
+    server: 77.67.18.43
     port: 443
     uuid: 7300492a-761f-4b5e-973f-435540dcd14b
     udp: true
@@ -114,7 +114,7 @@ proxies:
     client-fingerprint: chrome
   - name: "[🇸🇬 NexRoute-SG LITE] vless-tcp-xtls-vision-reality-443"
     type: vless
-    server: 2602:f588:2:31::a
+    server: 169.40.140.102
     port: 443
     uuid: 903c9767-41aa-4457-b6f8-0a220a508254
     udp: true
