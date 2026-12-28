@@ -37,6 +37,9 @@ http-response-jq ^https?://(?:a\.athm\.cn/)?news\.app\.autohome\.com\.cn/shouye_
 # 汽车之家首页焦点图轮播位（含热点快报，全部清空）
 http-response-jq ^https?://news\.app\.autohome\.com\.cn/news_v10\.0\.0/news/indexfocusimgs '.result.components[].data |= (.focusimgs = [] | .focusimgs2 = [])'
 
+# 汽车之家商城 feed 流活动卡片（星舰7双旦团购/12.12焕新指南等「活动」角标）
+http-response-jq ^https?://ahoh\.autohome\.com\.cn/api/gateway/carmall/configs\?type=carmall_feed_position '.result = []'
+
 [Rule]
 DOMAIN-SUFFIX,pangolin-sdk-toutiao.com,REJECT
 DOMAIN-SUFFIX,pangolin-sdk-toutiao1.com,REJECT
@@ -77,4 +80,4 @@ DOMAIN,usage.trackjs.com,REJECT
 DOMAIN,att-launches.appsflyersdk.com,REJECT
 
 [MITM]
-hostname = %APPEND% ap.dongdianqiu.com, adx-bj-req.anythinktech.com, api.dongdianqiu.com, api.xiachufang.com, pub.fotmob.com, pubads.g.doubleclick-cn.net, mdtb-cf-1.ads.aps.amazon-adsystem.com, mobile.app.autohome.com.cn, adproxy.autohome.com.cn, news.app.autohome.com.cn, a.athm.cn
+hostname = %APPEND% ap.dongdianqiu.com, adx-bj-req.anythinktech.com, api.dongdianqiu.com, api.xiachufang.com, pub.fotmob.com, pubads.g.doubleclick-cn.net, mdtb-cf-1.ads.aps.amazon-adsystem.com, mobile.app.autohome.com.cn, adproxy.autohome.com.cn, news.app.autohome.com.cn, a.athm.cn, ahoh.autohome.com.cn
