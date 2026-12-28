@@ -28,8 +28,11 @@ http-response-jq ^https?://[a-z0-9-]+\.ads\.aps\.amazon-adsystem\.com/e/msdk/ads
 # 汽车之家「领现金好礼」悬浮红包
 http-response-jq ^https?://mobile\.app\.autohome\.com\.cn/platform/app-ops-product-api/resource/queryresourcedatas '.result.cards |= map(if (.pagetag // "") | startswith("app_main_float") then .cells = [] else . end)'
 
-# 汽车之家开屏广告（areaid=1349_V1，全屏可跳过）
-http-response-jq ^https?://adproxy\.autohome\.com\.cn/AdvertiseService/AppHandler\.ashx '.result.list |= map(select((.areaid // "") | startswith("1349") | not))'
+# 汽车之家开屏广告（areaid=1349_V1）与信息流「活动」广告位
+http-response-jq ^https?://adproxy\.autohome\.com\.cn/AdvertiseService/AppHandler\.ashx '.result.list |= map(select((.areaid // "") | startswith("1349") | not) | select(any(.addata.info.labels[]?; . == "活动") | not))'
+
+# 汽车之家信息流「精选特惠/精选优惠/新车福利购」推广卡
+http-response-jq ^https?://(?:a\.athm\.cn/)?news\.app\.autohome\.com\.cn/shouye_v10\.0\.0/news/feed '.result.adlist = [] | .result.newslist |= map(select(any(.carddata.cardinfo.taginfo[]?; (.text // "") | test("精选特惠|精选优惠|新车福利购")) | not))'
 
 [Rule]
 DOMAIN-SUFFIX,pangolin-sdk-toutiao.com,REJECT
@@ -71,4 +74,4 @@ DOMAIN,usage.trackjs.com,REJECT
 DOMAIN,att-launches.appsflyersdk.com,REJECT
 
 [MITM]
-hostname = %APPEND% ap.dongdianqiu.com, adx-bj-req.anythinktech.com, api.dongdianqiu.com, api.xiachufang.com, pub.fotmob.com, pubads.g.doubleclick-cn.net, mdtb-cf-1.ads.aps.amazon-adsystem.com, mobile.app.autohome.com.cn, adproxy.autohome.com.cn
+hostname = %APPEND% ap.dongdianqiu.com, adx-bj-req.anythinktech.com, api.dongdianqiu.com, api.xiachufang.com, pub.fotmob.com, pubads.g.doubleclick-cn.net, mdtb-cf-1.ads.aps.amazon-adsystem.com, mobile.app.autohome.com.cn, adproxy.autohome.com.cn, news.app.autohome.com.cn, a.athm.cn
