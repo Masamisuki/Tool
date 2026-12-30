@@ -2,7 +2,7 @@
 #!desc=去除开屏与信息流广告
 #!author=
 #!category=去广告
-#!date=2026-12-29
+#!date=2026-12-30
 
 # ============================================================
 [Body Rewrite]
@@ -50,8 +50,8 @@ http-response-jq ^https?://news\.app\.autohome\.com\.cn/news_v10\.0\.0/news/inde
 http-response-jq ^https?://ahoh\.autohome\.com\.cn/api/gateway/carmall/configs\?type=carmall_feed_position '.result = []'
 
 # ---------- IT之家 ----------
-# [IT之家] 信息流广告帖、支付宝红包横幅、焦点图广告
-http-response-jq ^https?://napi\.ithome\.com/api/news/indexv2/ '.data.list |= map(if .feedType == 10002 then .feedContent.focusNewsData |= map(select(.isAd != true)) else . end) | .data.list |= map(select(.feedType != 10004) | select(.feedType != 10000 or (any(.feedContent.smallTags[]?; .text == "广告") | not)))'
+# [IT之家] 首页顶部焦点轮播图、信息流广告帖（「广告」标签）与支付宝红包横幅
+http-response-jq ^https?://napi\.ithome\.com/api/news/indexv2/ '.data.list |= map(if .feedType == 10002 then .feedContent.focusNewsData = [] else . end) | .data.list |= map(select(.feedType != 10004) | select(.feedType != 10000 or (any(.feedContent.smallTags[]?; .text == "广告") | not)))'
 
 # ============================================================
 [Rule]
@@ -101,6 +101,10 @@ DOMAIN,odf.app-ads-services.com,REJECT
 DOMAIN,www.google-analytics.com,REJECT
 DOMAIN,usage.trackjs.com,REJECT
 DOMAIN,att-launches.appsflyersdk.com,REJECT
+
+# ---------- IT之家 ----------
+# [IT之家] 文章详情页底部推广卡（加密广告配置）
+^https?://dat\.ruanmei\.com/ithome/money/acd\.json REJECT
 
 # ============================================================
 [MITM]
