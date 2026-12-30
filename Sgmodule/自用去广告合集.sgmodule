@@ -102,10 +102,6 @@ DOMAIN,www.google-analytics.com,REJECT
 DOMAIN,usage.trackjs.com,REJECT
 DOMAIN,att-launches.appsflyersdk.com,REJECT
 
-# ---------- IT之家 ----------
-# [IT之家] 文章详情页底部推广卡（加密广告配置）
-^https?://dat\.ruanmei\.com/ithome/money/acd\.json REJECT
-
 # ============================================================
 [MITM]
 # ============================================================
