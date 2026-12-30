@@ -49,6 +49,15 @@ http-response-jq ^https?://news\.app\.autohome\.com\.cn/news_v10\.0\.0/news/inde
 # [汽车之家] 商城 feed 流活动卡片（「活动」角标）
 http-response-jq ^https?://ahoh\.autohome\.com\.cn/api/gateway/carmall/configs\?type=carmall_feed_position '.result = []'
 
+# [汽车之家] 商城顶部轮播图（车主暖冬福利等 banner 位）
+http-response-jq ^https?://ahoh\.autohome\.com\.cn/api/gateway/carmall/configs\?type=carmall_activity_position '.result |= map(select(.position != "1"))'
+
+# [汽车之家] 侧边栏「领券中心」卡片
+http-response-jq ^https?://(?:a\.athm\.cn/)?mobile\.app\.autohome\.com\.cn/platform/app-ops-product-api/pageCard/queryPageCardData\?pagetag=gerzhongxin_center '.result.cards = []'
+
+# [汽车之家] 侧边栏「热门活动」区块
+http-response-jq ^https?://(?:a\.athm\.cn/)?mobile\.app\.autohome\.com\.cn/platform/carserver/usercenter/gethotactcards '.result |= (.icons = [] | .title = "" | .more = null | .moreConfig = null)'
+
 # ---------- IT之家 ----------
 # [IT之家] 首页顶部焦点轮播图、信息流广告帖（「广告」标签）与支付宝红包横幅
 http-response-jq ^https?://napi\.ithome\.com/api/news/indexv2/ '.data.list |= map(if .feedType == 10002 then .feedContent.focusNewsData = [] else . end) | .data.list |= map(select(.feedType != 10004) | select(.feedType != 10000 or (any(.feedContent.smallTags[]?; .text == "广告") | not)))'
