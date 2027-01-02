@@ -63,8 +63,8 @@ http-response-jq ^https?://(?:a\.athm\.cn/)?mobile\.app\.autohome\.com\.cn/platf
 http-response-jq ^https?://napi\.ithome\.com/api/news/indexv2/ '.data.list |= map(if .feedType == 10002 then .feedContent.focusNewsData = [] else . end) | .data.list |= map(select(.feedType != 10004) | select(.feedType != 10000 or (any(.feedContent.smallTags[]?; .text == "广告") | not)))'
 
 # ---------- 晓晓优选 ----------
-# [晓晓优选] 开屏广告与「我的」页穿山甲广告（AD_OPEN 置 0），以及「我的」页红包悬挂、「挑战赢金币」、「点击领取」浮标
-http-response-jq ^https?://xxyx-client-api\.xiaoxiaoyouxuan\.com/place_ad '.data.list |= map(if .resource_slug == "PROGRAM_RESOURCE" or .resource_slug == "MINE_NOTICE_CSJ_AD" then .value |= map(if ((.content | fromjson?) | type) == "object" then .content = (.content | fromjson | .AD_OPEN = 0 | tojson) else . end) elif .resource_slug == "USERCENTER_FLOAT" or .resource_slug == "HOME_PAGE_FLOAT" or .resource_slug == "HOME_BOTTOM" then .value = [] else . end)'
+# [晓晓优选] 开屏/我的页广告（AD_OPEN 置 0），以及红包悬挂、挑战赢金币、点击领取、盒马等中部横幅
+http-response-jq ^https?://xxyx-client-api\.xiaoxiaoyouxuan\.com/place_ad '.data.list |= map(if .resource_slug == "PROGRAM_RESOURCE" or .resource_slug == "MINE_NOTICE_CSJ_AD" then .value |= map(if ((.content | fromjson?) | type) == "object" then .content = (.content | fromjson | .AD_OPEN = 0 | tojson) else . end) elif .resource_slug == "USERCENTER_FLOAT" or .resource_slug == "HOME_PAGE_FLOAT" or .resource_slug == "HOME_BOTTOM" or .resource_slug == "MESSAGE_PLACE_NEW" then .value = [] else . end)'
 
 # ============================================================
 [Rule]
@@ -72,10 +72,8 @@ http-response-jq ^https?://xxyx-client-api\.xiaoxiaoyouxuan\.com/place_ad '.data
 
 # ---------- 通用广告 SDK（懂球帝等） ----------
 # [懂球帝/通用] 穿山甲广告 SDK
-DOMAIN-SUFFIX,pangolin-sdk-toutiao.com,REJECT
-DOMAIN-SUFFIX,pangolin-sdk-toutiao1.com,REJECT
+DOMAIN-KEYWORD,pangolin-sdk-toutiao,REJECT
 DOMAIN-SUFFIX,pglstatp-toutiao.com,REJECT
-DOMAIN,log-api.pangolin-sdk-toutiao.com,REJECT
 # [懂球帝/通用] 字节跳动广告与统计
 DOMAIN-SUFFIX,snssdk.com,REJECT
 DOMAIN,mon.zijieapi.com,REJECT
@@ -128,6 +126,7 @@ DOMAIN-SUFFIX,zhangyuyidong.cn,REJECT
 DOMAIN-SUFFIX,baihemob.com,REJECT
 DOMAIN-SUFFIX,adwangmai.com,REJECT
 DOMAIN,open.e.kuaishou.com,REJECT
+DOMAIN,open.e.kuaishou.cn,REJECT
 DOMAIN,mobads.baidu.com,REJECT
 DOMAIN,wn.pos.baidu.com,REJECT
 DOMAIN,bgg.baidu.com,REJECT
