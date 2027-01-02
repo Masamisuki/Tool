@@ -68,72 +68,73 @@ http-response-jq ^https?://xxyx-client-api\.xiaoxiaoyouxuan\.com/place_ad '.data
 
 # ============================================================
 [Rule]
+# pre-matching：在 DNS/SYN 阶段直接拒绝广告 SDK，降低请求风暴开销与启动等待
 # ============================================================
 
 # ---------- 通用广告 SDK（懂球帝等） ----------
 # [懂球帝/通用] 穿山甲广告 SDK
-DOMAIN-KEYWORD,pangolin-sdk-toutiao,REJECT
-DOMAIN-SUFFIX,pglstatp-toutiao.com,REJECT
+DOMAIN-KEYWORD,pangolin-sdk-toutiao,REJECT,pre-matching
+DOMAIN-SUFFIX,pglstatp-toutiao.com,REJECT,pre-matching
 # [懂球帝/通用] 字节跳动广告与统计
-DOMAIN-SUFFIX,snssdk.com,REJECT
-DOMAIN,mon.zijieapi.com,REJECT
-DOMAIN,log.zijieapi.com,REJECT
-DOMAIN-SUFFIX,volceapplog.com,REJECT
-DOMAIN-SUFFIX,ctobsnssdk.com,REJECT
+DOMAIN-SUFFIX,snssdk.com,REJECT,pre-matching
+DOMAIN,mon.zijieapi.com,REJECT,pre-matching
+DOMAIN,log.zijieapi.com,REJECT,pre-matching
+DOMAIN-SUFFIX,volceapplog.com,REJECT,pre-matching
+DOMAIN-SUFFIX,ctobsnssdk.com,REJECT,pre-matching
 # [懂球帝/通用] 腾讯广点通广告 SDK
-DOMAIN,sdk.e.qq.com,REJECT
-DOMAIN,sdkquic.e.qq.com,REJECT
-DOMAIN,mi.gdt.qq.com,REJECT
-DOMAIN,v2mi.gdt.qq.com,REJECT
-DOMAIN,win.gdt.qq.com,REJECT
+DOMAIN,sdk.e.qq.com,REJECT,pre-matching
+DOMAIN,sdkquic.e.qq.com,REJECT,pre-matching
+DOMAIN,mi.gdt.qq.com,REJECT,pre-matching
+DOMAIN,v2mi.gdt.qq.com,REJECT,pre-matching
+DOMAIN,win.gdt.qq.com,REJECT,pre-matching
 # [懂球帝/通用] 友盟统计
-DOMAIN-SUFFIX,umeng.com,REJECT
-DOMAIN-SUFFIX,umengcloud.com,REJECT
-DOMAIN-SUFFIX,statisticslinks.com,REJECT
+DOMAIN-SUFFIX,umeng.com,REJECT,pre-matching
+DOMAIN-SUFFIX,umengcloud.com,REJECT,pre-matching
+DOMAIN-SUFFIX,statisticslinks.com,REJECT,pre-matching
 # [懂球帝] 数据上报
-DOMAIN,dab.dongdianqiu.com,REJECT
+DOMAIN,dab.dongdianqiu.com,REJECT,pre-matching
 
 # ---------- FotMob ----------
 # [FotMob] 第三方广告 SDK（自家推广与竞价由 [Body Rewrite] 清空）
-DOMAIN-SUFFIX,ads.vungle.com,REJECT
-DOMAIN-SUFFIX,smartadserver.com,REJECT
-DOMAIN-SUFFIX,doubleclick.net,REJECT
-DOMAIN-SUFFIX,googlesyndication-cn.com,REJECT
-DOMAIN-SUFFIX,googlesyndication.com,REJECT
-DOMAIN-SUFFIX,adtrafficquality.google,REJECT
-DOMAIN-SUFFIX,adsmoloco.com,REJECT
-DOMAIN-SUFFIX,moloco.com,REJECT
-DOMAIN-SUFFIX,inner-active.mobi,REJECT
-DOMAIN-SUFFIX,sharethrough.com,REJECT
-DOMAIN-SUFFIX,irosig.io,REJECT
-DOMAIN,media.admob.com,REJECT
-DOMAIN,www.googletagservices-cn.com,REJECT
-DOMAIN,odf.app-ads-services.com,REJECT
-DOMAIN,www.google-analytics.com,REJECT
-DOMAIN,usage.trackjs.com,REJECT
-DOMAIN,att-launches.appsflyersdk.com,REJECT
+DOMAIN-SUFFIX,ads.vungle.com,REJECT,pre-matching
+DOMAIN-SUFFIX,smartadserver.com,REJECT,pre-matching
+DOMAIN-SUFFIX,doubleclick.net,REJECT,pre-matching
+DOMAIN-SUFFIX,googlesyndication-cn.com,REJECT,pre-matching
+DOMAIN-SUFFIX,googlesyndication.com,REJECT,pre-matching
+DOMAIN-SUFFIX,adtrafficquality.google,REJECT,pre-matching
+DOMAIN-SUFFIX,adsmoloco.com,REJECT,pre-matching
+DOMAIN-SUFFIX,moloco.com,REJECT,pre-matching
+DOMAIN-SUFFIX,inner-active.mobi,REJECT,pre-matching
+DOMAIN-SUFFIX,sharethrough.com,REJECT,pre-matching
+DOMAIN-SUFFIX,irosig.io,REJECT,pre-matching
+DOMAIN,media.admob.com,REJECT,pre-matching
+DOMAIN,www.googletagservices-cn.com,REJECT,pre-matching
+DOMAIN,odf.app-ads-services.com,REJECT,pre-matching
+DOMAIN,www.google-analytics.com,REJECT,pre-matching
+DOMAIN,usage.trackjs.com,REJECT,pre-matching
+DOMAIN,att-launches.appsflyersdk.com,REJECT,pre-matching
 
 # ---------- 晓晓优选 ----------
 # [晓晓优选] 开屏/聚合广告 SDK（AD_OPEN 仅关掉 TopOn 一路，其余竞价 SDK 直接拦截）
-DOMAIN-SUFFIX,sigmob.cn,REJECT
-DOMAIN-SUFFIX,51tuiyi.com,REJECT
-DOMAIN-SUFFIX,adgain.cn,REJECT
-DOMAIN-SUFFIX,1rtb.net,REJECT
-DOMAIN-SUFFIX,adn-plus.com.cn,REJECT
-DOMAIN-SUFFIX,adbiding.com,REJECT
-DOMAIN-SUFFIX,beizi.biz,REJECT
-DOMAIN-SUFFIX,zhangyuyidong.cn,REJECT
-DOMAIN-SUFFIX,baihemob.com,REJECT
-DOMAIN-SUFFIX,adwangmai.com,REJECT
-DOMAIN,open.e.kuaishou.com,REJECT
-DOMAIN,open.e.kuaishou.cn,REJECT
-DOMAIN,mobads.baidu.com,REJECT
-DOMAIN,wn.pos.baidu.com,REJECT
-DOMAIN,bgg.baidu.com,REJECT
-DOMAIN,api.anythinktech.com,REJECT
-DOMAIN,tk.anythinktech.com,REJECT
-DOMAIN,ujoy.anythinktech.com,REJECT
-DOMAIN,adx-bj.anythinktech.com,REJECT
+DOMAIN-SUFFIX,sigmob.cn,REJECT,pre-matching
+DOMAIN-SUFFIX,51tuiyi.com,REJECT,pre-matching
+DOMAIN-SUFFIX,adgain.cn,REJECT,pre-matching
+DOMAIN-SUFFIX,1rtb.net,REJECT,pre-matching
+DOMAIN-SUFFIX,adn-plus.com.cn,REJECT,pre-matching
+DOMAIN-SUFFIX,adbiding.com,REJECT,pre-matching
+DOMAIN-SUFFIX,beizi.biz,REJECT,pre-matching
+DOMAIN-SUFFIX,zhangyuyidong.cn,REJECT,pre-matching
+DOMAIN-SUFFIX,baihemob.com,REJECT,pre-matching
+DOMAIN-SUFFIX,adwangmai.com,REJECT,pre-matching
+DOMAIN,open.e.kuaishou.com,REJECT,pre-matching
+DOMAIN,open.e.kuaishou.cn,REJECT,pre-matching
+DOMAIN,mobads.baidu.com,REJECT,pre-matching
+DOMAIN,wn.pos.baidu.com,REJECT,pre-matching
+DOMAIN,bgg.baidu.com,REJECT,pre-matching
+DOMAIN,api.anythinktech.com,REJECT,pre-matching
+DOMAIN,tk.anythinktech.com,REJECT,pre-matching
+DOMAIN,ujoy.anythinktech.com,REJECT,pre-matching
+DOMAIN,adx-bj.anythinktech.com,REJECT,pre-matching
 
 # ============================================================
 [MITM]
