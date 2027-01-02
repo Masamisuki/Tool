@@ -2,7 +2,7 @@
 #!desc=去除开屏与信息流广告
 #!author=Lhc
 #!category=Surge去广告
-#!date=2026-12-30
+#!date=2027-01-02
 
 # ============================================================
 [Body Rewrite]
@@ -114,6 +114,27 @@ DOMAIN,odf.app-ads-services.com,REJECT
 DOMAIN,www.google-analytics.com,REJECT
 DOMAIN,usage.trackjs.com,REJECT
 DOMAIN,att-launches.appsflyersdk.com,REJECT
+
+# ---------- 晓晓优选 ----------
+# [晓晓优选] 开屏/聚合广告 SDK（AD_OPEN 仅关掉 TopOn 一路，其余竞价 SDK 直接拦截）
+DOMAIN-SUFFIX,sigmob.cn,REJECT
+DOMAIN-SUFFIX,51tuiyi.com,REJECT
+DOMAIN-SUFFIX,adgain.cn,REJECT
+DOMAIN-SUFFIX,1rtb.net,REJECT
+DOMAIN-SUFFIX,adn-plus.com.cn,REJECT
+DOMAIN-SUFFIX,adbiding.com,REJECT
+DOMAIN-SUFFIX,beizi.biz,REJECT
+DOMAIN-SUFFIX,zhangyuyidong.cn,REJECT
+DOMAIN-SUFFIX,baihemob.com,REJECT
+DOMAIN-SUFFIX,adwangmai.com,REJECT
+DOMAIN,open.e.kuaishou.com,REJECT
+DOMAIN,mobads.baidu.com,REJECT
+DOMAIN,wn.pos.baidu.com,REJECT
+DOMAIN,bgg.baidu.com,REJECT
+DOMAIN,api.anythinktech.com,REJECT
+DOMAIN,tk.anythinktech.com,REJECT
+DOMAIN,ujoy.anythinktech.com,REJECT
+DOMAIN,adx-bj.anythinktech.com,REJECT
 
 # ============================================================
 [MITM]
