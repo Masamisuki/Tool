@@ -63,8 +63,8 @@ http-response-jq ^https?://(?:a\.athm\.cn/)?mobile\.app\.autohome\.com\.cn/platf
 http-response-jq ^https?://napi\.ithome\.com/api/news/indexv2/ '.data.list |= map(if .feedType == 10002 then .feedContent.focusNewsData = [] else . end) | .data.list |= map(select(.feedType != 10004) | select(.feedType != 10000 or (any(.feedContent.smallTags[]?; .text == "广告") | not)))'
 
 # ---------- 晓晓优选 ----------
-# [晓晓优选] 开屏广告（TopOn 程序化开屏开关 AD_OPEN 置 0）
-http-response-jq ^https?://xxyx-client-api\.xiaoxiaoyouxuan\.com/place_ad '.data.list |= map(if .resource_slug == "PROGRAM_RESOURCE" then .value |= map(if ((.content | fromjson?) | type) == "object" then .content = (.content | fromjson | .AD_OPEN = 0 | tojson) else . end) else . end)'
+# [晓晓优选] 开屏广告与「我的」页穿山甲广告（AD_OPEN 置 0），以及「我的」页红包悬挂、「挑战赢金币」、「点击领取」浮标
+http-response-jq ^https?://xxyx-client-api\.xiaoxiaoyouxuan\.com/place_ad '.data.list |= map(if .resource_slug == "PROGRAM_RESOURCE" or .resource_slug == "MINE_NOTICE_CSJ_AD" then .value |= map(if ((.content | fromjson?) | type) == "object" then .content = (.content | fromjson | .AD_OPEN = 0 | tojson) else . end) elif .resource_slug == "USERCENTER_FLOAT" or .resource_slug == "HOME_PAGE_FLOAT" or .resource_slug == "HOME_BOTTOM" then .value = [] else . end)'
 
 # ============================================================
 [Rule]
