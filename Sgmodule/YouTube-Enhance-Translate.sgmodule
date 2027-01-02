@@ -1,4 +1,4 @@
-#!name=YouTube Enhance + 翻译
+#!name=YouTube Enhance
 #!desc=Block ads. Enable background play, PiP, up to 4x speed, auto-translated captions (字幕翻译) and On-the-go controls.\nBased on Maasea's code (Apache-2.0). Caption translation ported from Maasea's YouTube.Enhance.
 #!category=gholts
 #!arguments=block_upload:true,block_shorts:false,auto_hd:true,block_games:true,block_vertical_live:false,jump_ahead:true,block_store:true,block_ai:true,on_the_go:true,caption_lang:zh-Hans
