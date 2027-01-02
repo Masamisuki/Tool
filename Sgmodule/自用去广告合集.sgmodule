@@ -62,6 +62,10 @@ http-response-jq ^https?://(?:a\.athm\.cn/)?mobile\.app\.autohome\.com\.cn/platf
 # [IT之家] 首页顶部焦点轮播图、信息流广告帖（「广告」标签）与支付宝红包横幅
 http-response-jq ^https?://napi\.ithome\.com/api/news/indexv2/ '.data.list |= map(if .feedType == 10002 then .feedContent.focusNewsData = [] else . end) | .data.list |= map(select(.feedType != 10004) | select(.feedType != 10000 or (any(.feedContent.smallTags[]?; .text == "广告") | not)))'
 
+# ---------- 晓晓优选 ----------
+# [晓晓优选] 开屏广告（TopOn 程序化开屏开关 AD_OPEN 置 0）
+http-response-jq ^https?://xxyx-client-api\.xiaoxiaoyouxuan\.com/place_ad '.data.list |= map(if .resource_slug == "PROGRAM_RESOURCE" then .value |= map(if ((.content | fromjson?) | type) == "object" then .content = (.content | fromjson | .AD_OPEN = 0 | tojson) else . end) else . end)'
+
 # ============================================================
 [Rule]
 # ============================================================
@@ -114,5 +118,5 @@ DOMAIN,att-launches.appsflyersdk.com,REJECT
 # ============================================================
 [MITM]
 # ============================================================
-# 懂球帝 / 下厨房 / FotMob / 汽车之家 / IT之家
-hostname = %APPEND% ap.dongdianqiu.com, adx-bj-req.anythinktech.com, api.dongdianqiu.com, api.xiachufang.com, pub.fotmob.com, pubads.g.doubleclick-cn.net, mdtb-cf-1.ads.aps.amazon-adsystem.com, mobile.app.autohome.com.cn, adproxy.autohome.com.cn, news.app.autohome.com.cn, a.athm.cn, ahoh.autohome.com.cn, napi.ithome.com
+# 懂球帝 / 下厨房 / FotMob / 汽车之家 / IT之家 / 晓晓优选
+hostname = %APPEND% ap.dongdianqiu.com, adx-bj-req.anythinktech.com, api.dongdianqiu.com, api.xiachufang.com, pub.fotmob.com, pubads.g.doubleclick-cn.net, mdtb-cf-1.ads.aps.amazon-adsystem.com, mobile.app.autohome.com.cn, adproxy.autohome.com.cn, news.app.autohome.com.cn, a.athm.cn, ahoh.autohome.com.cn, napi.ithome.com, xxyx-client-api.xiaoxiaoyouxuan.com
